@@ -13,6 +13,7 @@ Steps, run in order:
     dump                  print the end of the kernel log (works while asleep)
     hmp:COMMAND           QEMU monitor command
     shot:NAME             screenshot, NAME.png
+    off                   power Android off through its menu; must be the last step
 
 The shell runs on the serial port of a test-only ramdisk made from
 out/android.img.gz; the images that go on an iPod have none. Do not use sh:
@@ -25,11 +26,13 @@ import argparse
 import gzip
 import json
 import os
+import queue
 import re
 import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -77,6 +80,8 @@ class Emulator:
              "-serial", "chardev:ser", "-trace", "mrvl8686_log", "-D", f"{RUN}/wifi.log"],
             env=env, stdout=open(RUN / "qemu.log", "w"), stderr=subprocess.STDOUT)
         self.con = self.connect("serial")
+        self.serial = queue.Queue()
+        threading.Thread(target=self.read_serial, daemon=True).start()
         qmp = self.connect("qmp")
         self.f = qmp.makefile("rw")
         self.f.readline()
@@ -106,18 +111,18 @@ class Emulator:
     def hmp(self, line):
         return self.cmd("human-monitor-command", **{"command-line": line})
 
-    def drain(self):
-        self.con.settimeout(.05)
-        out = b""
+    def read_serial(self):
+        """Runs all the time: a full socket would stop the emulator."""
         try:
-            while True:
-                b = self.con.recv(65536)
-                if not b:
-                    break
-                out += b
+            while b := self.con.recv(65536):
+                self.serial.put(b)
         except OSError:
             pass
-        self.con.settimeout(None)
+
+    def drain(self):
+        out = b""
+        while not self.serial.empty():
+            out += self.serial.get()
         return out.decode("latin1").replace("\r", "")
 
     def sh(self, command, timeout=60):
@@ -196,6 +201,11 @@ class Emulator:
             print("\n".join(self.kernel_log().splitlines()[-25:]), flush=True)
         elif name == "hmp":
             print(self.hmp(v), flush=True)
+        elif name == "off":
+            self.button(["meta_l", "l"], 1.5)
+            for step in "wait:3", "tap:160,345", "wait:3", "tap:90,300":
+                self.step(step)
+            self.q.wait(120)
         elif name == "shot":
             self.cmd("screendump", filename=str(RUN / f"{v}.png"), format="png")
         else:
@@ -214,6 +224,8 @@ def main():
     try:
         for s in a.steps:
             e.step(s)
+        if e.q.poll() is not None:
+            return
         (RUN / "kmsg.txt").write_text(e.kernel_log())
         e.cmd("quit")
         e.q.wait(10)

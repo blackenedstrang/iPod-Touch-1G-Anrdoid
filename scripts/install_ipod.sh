@@ -38,7 +38,7 @@ ipod 'cat /usr/share/firmware/multitouch/iPod.mtprops ||
 	cat /private/var/stash/share/firmware/multitouch/iPod.mtprops' </dev/null >"$tmp/iPod.mtprops" 2>/dev/null ||
 	die "iPod.mtprops not found; is this iPhone OS 3.x?"
 python3 "$here/tools/extract_touch_fw.py" "$tmp/iPod.mtprops" "$tmp/android.img.gz" ||
-	die "could not choose the firmware; run tools/extract_touch_fw.py by hand (docs/install.md)"
+	die "could not choose the firmware; run tools/extract_touch_fw.py by hand (docs/setup-guide.md)"
 
 files="zImage system.img cache.img android.img.gz"
 if [ -n "$wipe" ] || ! ipod "test -f $dest/userdata.img" </dev/null; then
@@ -76,4 +76,4 @@ ipod 'test ! -f /boot/menu.lst || test -f /boot/menu.lst.before-android ||
 	cp /boot/menu.lst /boot/menu.lst.before-android' </dev/null
 ipod 'cat >/boot/menu.lst' <"$dir/menu.lst"
 ipod 'sync; sync' </dev/null
-echo "== Done. Turn the iPod off with the slider now; see docs/install.md, step 5."
+echo "== Done. Turn the iPod off with the slider now; see docs/setup-guide.md, step 5."
