@@ -1,0 +1,34 @@
+libertas: answer Android's RSSI command in the form it parses
+
+wpa_supplicant's clients look for "<ssid> rssi <dBm>". The driver said "Rssi"
+and gave the signal-to-noise ratio.
+
+diff --git a/drivers/net/wireless/libertas/wext.c b/drivers/net/wireless/libertas/wext.c
+index 0bf6b424..2cd720db 100644
+--- a/drivers/net/wireless/libertas/wext.c
++++ b/drivers/net/wireless/libertas/wext.c
+@@ -2168,21 +2168,11 @@ static int lbs_priv_cmds(struct net_device *dev, struct iw_request_info *info,
+ 	{
+ 		if (priv->connect_status == LBS_CONNECTED)
+ 		{
+-			int rssi;
+-			int level;
+-			int noise;
+-
+-			level = CAL_RSSI(priv->SNR[TYPE_BEACON][TYPE_NOAVG], priv->NF[TYPE_BEACON][TYPE_NOAVG]);
+-
+-			if (priv->NF[TYPE_BEACON][TYPE_NOAVG] == 0)
+-				noise = MRVDRV_NF_DEFAULT_SCAN_VALUE;
+-			else
+-				noise = CAL_NF(priv->NF[TYPE_BEACON][TYPE_NOAVG]);
+-
+-			rssi = level - noise;
++			/* Android looks for "rssi" and wants the level in dBm */
++			int level = CAL_RSSI(priv->SNR[TYPE_BEACON][TYPE_NOAVG], priv->NF[TYPE_BEACON][TYPE_NOAVG]);
+ 
+ 			memcpy(extra, priv->curbssparams.ssid, priv->curbssparams.ssid_len);
+-			sprintf(extra + priv->curbssparams.ssid_len, " Rssi %d", rssi);
++			sprintf(extra + priv->curbssparams.ssid_len, " rssi %d", level);
+ 
+ 			dwrq->length = strlen(extra) + 1;
+ 

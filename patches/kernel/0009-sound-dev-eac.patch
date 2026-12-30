@@ -1,0 +1,263 @@
+sound: /dev/eac for Android's generic audio code, and drive both outputs
+
+Android 2.2's stock libaudioflinger writes 44.1 kHz stereo samples to /dev/eac.
+Provide it on top of the first ALSA card. Which of the codec's two outputs the
+iPod's jack is wired to is not known, so unmute both.
+
+diff --git a/sound/soc/iphone/Makefile b/sound/soc/iphone/Makefile
+index 62879f61..e503b1a4 100644
+--- a/sound/soc/iphone/Makefile
++++ b/sound/soc/iphone/Makefile
+@@ -1,3 +1,3 @@
+ # PXA Platform Support
+ 
+-obj-$(CONFIG_SND_APPLE_IPHONE) += iphone-i2s-dma.o iphone-i2s.o iphone-wm8758-audio.o iphone-bb-audio.o iphone-sound.o
++obj-$(CONFIG_SND_APPLE_IPHONE) += iphone-i2s-dma.o iphone-i2s.o iphone-wm8758-audio.o iphone-bb-audio.o iphone-sound.o iphone-eac.o
+diff --git a/sound/soc/iphone/iphone-eac.c b/sound/soc/iphone/iphone-eac.c
+new file mode 100644
+index 00000000..dac2b075
+--- /dev/null
++++ b/sound/soc/iphone/iphone-eac.c
+@@ -0,0 +1,177 @@
++/*
++ * /dev/eac on top of the first ALSA card.
++ *
++ * Android 2.2's generic audio code writes 44.1 kHz stereo 16-bit samples to
++ * this device and does nothing else with it: no ioctls, no word when playback
++ * ends. The PCM is opened on the first write and closed after an idle spell,
++ * so that the codec can power down.
++ *
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 2 as
++ * published by the Free Software Foundation.
++ */
++#include <linux/delay.h>
++#include <linux/err.h>
++#include <linux/fs.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/slab.h>
++#include <linux/uaccess.h>
++#include <linux/workqueue.h>
++#include <sound/core.h>
++#include <sound/pcm.h>
++#include <sound/pcm_params.h>
++
++#define EAC_PCM		"/dev/snd/pcmC0D0p"
++#define EAC_FRAME	4		/* 16-bit stereo */
++#define EAC_PERIOD	1024		/* frames: Android's own buffer size */
++#define EAC_PERIODS	6
++#define EAC_IDLE	(2 * HZ)
++
++static DEFINE_MUTEX(eac_lock);
++static struct file *eac_pcm;
++
++static void eac_set_mask(struct snd_pcm_hw_params *p, int var, unsigned int val)
++{
++	struct snd_mask *m = hw_param_mask(p, var);
++
++	snd_mask_none(m);
++	snd_mask_set(m, val);
++}
++
++static void eac_set_interval(struct snd_pcm_hw_params *p, int var, unsigned int val)
++{
++	struct snd_interval *i = hw_param_interval(p, var);
++
++	i->min = i->max = val;
++	i->openmin = i->openmax = 0;
++	i->integer = 1;
++}
++
++static struct snd_pcm_substream *eac_substream(void)
++{
++	return ((struct snd_pcm_file *)eac_pcm->private_data)->substream;
++}
++
++static int eac_open_pcm(void)
++{
++	struct snd_pcm_hw_params *p;
++	struct snd_pcm_runtime *runtime;
++	int ret;
++
++	p = kzalloc(sizeof(*p), GFP_KERNEL);
++	if (!p)
++		return -ENOMEM;
++	eac_pcm = filp_open(EAC_PCM, O_WRONLY, 0);
++	if (IS_ERR(eac_pcm)) {
++		ret = PTR_ERR(eac_pcm);
++		goto fail;
++	}
++
++	_snd_pcm_hw_params_any(p);
++	eac_set_mask(p, SNDRV_PCM_HW_PARAM_ACCESS, SNDRV_PCM_ACCESS_RW_INTERLEAVED);
++	eac_set_mask(p, SNDRV_PCM_HW_PARAM_FORMAT, SNDRV_PCM_FORMAT_S16_LE);
++	eac_set_interval(p, SNDRV_PCM_HW_PARAM_CHANNELS, 2);
++	eac_set_interval(p, SNDRV_PCM_HW_PARAM_RATE, 44100);
++	eac_set_interval(p, SNDRV_PCM_HW_PARAM_PERIOD_SIZE, EAC_PERIOD);
++	eac_set_interval(p, SNDRV_PCM_HW_PARAM_PERIODS, EAC_PERIODS);
++	ret = snd_pcm_kernel_ioctl(eac_substream(), SNDRV_PCM_IOCTL_HW_PARAMS, p);
++	if (ret < 0)
++		goto fail_close;
++
++	/* Start with the buffer nearly full; the CPU is slow */
++	runtime = eac_substream()->runtime;
++	runtime->start_threshold = EAC_PERIOD * (EAC_PERIODS - 1);
++	ret = snd_pcm_kernel_ioctl(eac_substream(), SNDRV_PCM_IOCTL_PREPARE, NULL);
++	if (ret < 0)
++		goto fail_close;
++	kfree(p);
++	return 0;
++
++fail_close:
++	filp_close(eac_pcm, NULL);
++fail:
++	printk(KERN_ERR "eac: cannot play: %d\n", ret);
++	eac_pcm = NULL;
++	kfree(p);
++	return ret;
++}
++
++static void eac_idle(struct work_struct *work)
++{
++	mutex_lock(&eac_lock);
++	if (eac_pcm) {
++		filp_close(eac_pcm, NULL);
++		eac_pcm = NULL;
++	}
++	mutex_unlock(&eac_lock);
++}
++
++static DECLARE_DELAYED_WORK(eac_idle_work, eac_idle);
++
++static ssize_t eac_write(struct file *file, const char __user *buf, size_t count, loff_t *ppos)
++{
++	snd_pcm_sframes_t n = 0;
++	size_t done = 0;
++	int tries = 0;
++
++	if (count % EAC_FRAME)
++		return -EINVAL;
++
++	cancel_delayed_work_sync(&eac_idle_work);
++	mutex_lock(&eac_lock);
++	if (!eac_pcm)
++		n = eac_open_pcm();
++	while (n >= 0 && done < count) {
++		n = snd_pcm_lib_write(eac_substream(), (void __user *)(buf + done),
++				      (count - done) / EAC_FRAME);
++		if (n > 0) {
++			done += n * EAC_FRAME;
++		} else if ((n == -EPIPE || n == -ESTRPIPE) && tries++ < 3) {
++			/* ran dry, or was suspended */
++			n = snd_pcm_kernel_ioctl(eac_substream(), SNDRV_PCM_IOCTL_PREPARE, NULL);
++		} else if (n == 0) {
++			n = -EIO;
++		}
++	}
++	mutex_unlock(&eac_lock);
++	schedule_delayed_work(&eac_idle_work, EAC_IDLE);
++
++	if (done)
++		return done;
++	if (n < 0 && n != -ERESTARTSYS)
++		msleep(count / EAC_FRAME * 1000 / 44100);	/* Android retries at once */
++	return n;
++}
++
++/* There is no microphone: silence, at the rate Android records (8 kHz mono). */
++static ssize_t eac_read(struct file *file, char __user *buf, size_t count, loff_t *ppos)
++{
++	if (clear_user(buf, count))
++		return -EFAULT;
++	if (msleep_interruptible(count / 2 / 8))
++		return -EINTR;
++	return count;
++}
++
++static const struct file_operations eac_fops = {
++	.owner	= THIS_MODULE,
++	.read	= eac_read,
++	.write	= eac_write,
++};
++
++static struct miscdevice eac_dev = {
++	.minor	= MISC_DYNAMIC_MINOR,
++	.name	= "eac",
++	.fops	= &eac_fops,
++};
++
++static int __init eac_init(void)
++{
++	return misc_register(&eac_dev);
++}
++module_init(eac_init);
++
++MODULE_DESCRIPTION("Android generic audio device on ALSA");
++MODULE_LICENSE("GPL");
+diff --git a/sound/soc/iphone/iphone-wm8758-audio.c b/sound/soc/iphone/iphone-wm8758-audio.c
+index 0b40d16e..76f496c7 100644
+--- a/sound/soc/iphone/iphone-wm8758-audio.c
++++ b/sound/soc/iphone/iphone-wm8758-audio.c
+@@ -464,7 +464,7 @@ static int iphone_wm8758_pcm_startup(struct snd_pcm_substream *substream,
+ {
+ 	struct snd_soc_codec *codec = dai->codec;
+ 
+-	dev_info(codec->dev, "ENTER iphone_wm8758_pcm_startup\n");
++	dev_dbg(codec->dev, "ENTER iphone_wm8758_pcm_startup\n");
+ 	return 0;
+ }
+ 
+@@ -475,7 +475,7 @@ static int iphone_wm8758_pcm_hw_params(struct snd_pcm_substream *substream,
+ {
+ 	struct snd_soc_codec *codec = dai->codec;
+ 
+-	dev_info(codec->dev, "ENTER iphone_wm8758_pcm_hw_params\n");
++	dev_dbg(codec->dev, "ENTER iphone_wm8758_pcm_hw_params\n");
+ 	return 0;
+ }
+ 
+@@ -484,7 +484,7 @@ static int iphone_wm8758_set_dai_fmt(struct snd_soc_dai *codec_dai,
+ {
+ 	struct snd_soc_codec *codec = codec_dai->codec;
+ 
+-	dev_info(codec->dev, "ENTER iphone_wm8758_set_dai_fmt %u\n", fmt);
++	dev_dbg(codec->dev, "ENTER iphone_wm8758_set_dai_fmt %u\n", fmt);
+ 	return 0;
+ }
+ 
+@@ -493,7 +493,7 @@ static int iphone_wm8758_set_dai_sysclk(struct snd_soc_dai *codec_dai,
+ {
+ 	struct snd_soc_codec *codec = codec_dai->codec;
+ 
+-	dev_info(codec->dev, "ENTER iphone_wm8758_set_dai_sysclk %d %u %d\n", clk_id, freq, dir);
++	dev_dbg(codec->dev, "ENTER iphone_wm8758_set_dai_sysclk %d %u %d\n", clk_id, freq, dir);
+ 	return 0;
+ }
+ 
+@@ -501,7 +501,7 @@ static int iphone_wm8758_mute(struct snd_soc_dai *dai, int mute)
+ {
+ 	struct snd_soc_codec *codec = dai->codec;
+ 
+-	dev_info(codec->dev, "ENTER iphone_wm8758_mute\n");
++	dev_dbg(codec->dev, "ENTER iphone_wm8758_mute\n");
+ 
+ 	if (mute)
+ 		snd_soc_update_bits(codec, DACCTRL, 0x40, 0x40);
+@@ -589,8 +589,15 @@ static int iphone_wm8758_register(void)
+ 
+ 	snd_soc_write(codec, RESET,    0x1ff);    /* Reset */
+ 
++#ifdef CONFIG_IPODTOUCH_1G
++	/* The jack may be on either output: OUT2 as on the iPhone, or OUT1 as on
++	 * other iPods. Drive both at 0 dB. */
++	snd_soc_write(codec, LOUT1VOL, 0xb9);
++	snd_soc_write(codec, ROUT1VOL, 0x1b9);
++#else
+ 	snd_soc_write(codec, LOUT1VOL, 0xc0);
+ 	snd_soc_write(codec, ROUT1VOL, 0x1c0);
++#endif
+ 	snd_soc_write(codec, LOUT2VOL, 0xb9);
+ 	snd_soc_write(codec, ROUT2VOL, 0x1b9);
+ 

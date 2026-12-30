@@ -25,6 +25,8 @@ def main():
     ap.add_argument("out", type=Path)
     ap.add_argument("--touch-firmware", type=Path, help="zephyr2.bin from your own iPod (tools/extract_touch_fw.py)")
     ap.add_argument("--wifi-firmware", type=Path, help="directory with " + " and ".join(WIFI_FW))
+    ap.add_argument("--native", type=Path, help="directory with " + ", ".join(android.NATIVE))
+    ap.add_argument("--sounds", type=Path, help="AOSP's data/sounds")
     ap.add_argument("--system-mb", type=int, default=96)
     ap.add_argument("--data-mb", type=int, default=256)
     ap.add_argument("--cache-mb", type=int, default=32)
@@ -41,7 +43,8 @@ def main():
         firmware["zephyr2.bin"] = a.touch_firmware.read_bytes()
     if a.wifi_firmware:
         firmware.update({f: (a.wifi_firmware / f).read_bytes() for f in WIFI_FW})
-    for what, given in (("touch", a.touch_firmware), ("Wi-Fi", a.wifi_firmware)):
+    native = {n: (a.native / n).read_bytes() for n in android.NATIVE} if a.native else {}
+    for what, given in (("touch", a.touch_firmware), ("Wi-Fi", a.wifi_firmware and a.native)):
         if not given:
             print(f"warning: no {what} firmware: {what} will not work with these images", file=sys.stderr)
 
@@ -49,7 +52,7 @@ def main():
     a.out.mkdir(parents=True, exist_ok=True)
     rd = android.build_ramdisk(cpio.read(gzip.decompress(z.read(img["ramdisk.img"]))), device, firmware)
     (a.out / "android.img.gz").write_bytes(gzip.compress(cpio.write(rd), 9, mtime=0))
-    system = android.build_system(yaffs2.read(z.read(img["system.img"])), device, firmware)
+    system = android.build_system(yaffs2.read(z.read(img["system.img"])), device, firmware, native, a.sounds)
     extfs.make(a.out / "system.img", a.system_mb, "system", system)
     data = yaffs2.read(z.read(img["userdata.img"]))
     extfs.make(a.out / "userdata.img", a.data_mb, "userdata", data, journal=True)

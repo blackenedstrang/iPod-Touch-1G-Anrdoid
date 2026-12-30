@@ -1,0 +1,23 @@
+diff --git a/wpa_supplicant/src/drivers/driver_wext.c b/wpa_supplicant/src/drivers/driver_wext.c
+index 2f0771d..1a7dec0 100644
+--- a/wpa_supplicant/src/drivers/driver_wext.c
++++ b/wpa_supplicant/src/drivers/driver_wext.c
+@@ -2484,12 +2484,15 @@ static int wpa_driver_priv_driver_cmd( void *priv, char *cmd, char *buf, size_t
+ 		}
+ 		else if (os_strcasecmp(cmd, "START") == 0) {
+ 			drv->driver_is_loaded = TRUE;
+-			/* os_sleep(0, WPA_DRIVER_WEXT_WAIT_US);
+-			wpa_msg(drv->ctx, MSG_INFO, WPA_EVENT_DRIVER_STATE "STARTED"); */
++			/* The iPod's driver sends no events of its own for these. */
++			if (wpa_driver_wext_get_ifflags(drv, &flags) == 0 &&
++			    !(flags & IFF_UP))
++				wpa_driver_wext_set_ifflags(drv, flags | IFF_UP);
++			wpa_msg(drv->ctx, MSG_INFO, WPA_EVENT_DRIVER_STATE "STARTED");
+ 		}
+ 		else if (os_strcasecmp(cmd, "STOP") == 0) {
+ 			drv->driver_is_loaded = FALSE;
+-			/* wpa_msg(drv->ctx, MSG_INFO, WPA_EVENT_DRIVER_STATE "STOPPED"); */
++			wpa_msg(drv->ctx, MSG_INFO, WPA_EVENT_DRIVER_STATE "STOPPED");
+ 		}
+ 		wpa_printf(MSG_DEBUG, "%s %s len = %d, %d", __func__, buf, ret, strlen(buf));
+ 	}

@@ -16,7 +16,14 @@ python3 tools/merge_config.py --check out/kernel/.config kernel/ipodtouch1g.frag
 kmake -j"$(nproc)" zImage
 cp out/kernel/arch/arm/boot/zImage out/zImage
 
-python3 tools/build_android.py work/sdk.zip out \
+native/build.sh "$top/work/wpa_supplicant_6" "$top/work/ndk/platforms/android-8/arch-arm" \
+	"$top/work/toolchain/bin/arm-eabi-" "$top/out/native"
+mkdir -p out/native/wlan
+cp native/wlan/* out/native/wlan/
+kmake M="$top/out/native/wlan" modules
+cp out/native/wlan/wlan.ko out/native/
+
+python3 tools/build_android.py work/sdk.zip out --native out/native --sounds work/sounds \
 	--wifi-firmware work/idroid-vendor/common/libertas
 
 CROSS="$top/work/toolchain/bin/arm-eabi-" scons -C work/openiboot iPodTouch1G

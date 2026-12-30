@@ -73,7 +73,27 @@ def build_ramdisk(entries, device, firmware):
     return e
 
 
-def build_system(nodes, device, firmware):
+# Programs the SDK image lacks (native/), and where they go.
+NATIVE = {
+    "wpa_supplicant": ("bin/wpa_supplicant", 0o755),
+    "wpa_supplicant.conf": ("etc/wifi/wpa_supplicant.conf", 0o644),
+    "dhcpcd.conf": ("etc/dhcpcd/dhcpcd.conf", 0o644),
+    "wlan.ko": ("lib/modules/wlan.ko", 0o644),
+    "lights.ipt1g.so": ("lib/hw/lights.ipt1g.so", 0o644),
+}
+
+
+# From AOSP's data/sounds; the SDK image's settings refer to the first eight.
+SOUNDS = {
+    "ui": ("effects/Effect_Tick", "effects/KeypressStandard", "effects/KeypressSpacebar", "effects/KeypressDelete",
+           "effects/KeypressReturn", "effects/LowBattery", "effects/Lock", "effects/Unlock"),
+    "alarms": ("Alarm_Classic", "Alarm_Beep_01", "Alarm_Beep_02", "Alarm_Beep_03", "Alarm_Buzzer"),
+    "notifications": ("newwavelabs/OnTheHunt", "F1_New_SMS", "notifications/moonbeam", "notifications/pixiedust",
+                      "notifications/Heaven"),
+}
+
+
+def build_system(nodes, device, firmware, native=None, sounds=None):
     n = dict(nodes)
     for line in (device / "remove.txt").read_text().splitlines():
         if line and not line.startswith("#"):
@@ -89,6 +109,15 @@ def build_system(nodes, device, firmware):
     n.setdefault("etc/firmware", Node("etc/firmware", DIR, 0o755, 0, 0))
     for name, data in firmware.items():
         put(f"etc/firmware/{name}", data)
+    for name, data in (native or {}).items():
+        path, mode = NATIVE[name]
+        parent = path.rsplit("/", 1)[0]
+        n.setdefault(parent, Node(parent, DIR, 0o755, 0, 0))
+        put(path, data, mode)
+    for kind, names in SOUNDS.items() if sounds else ():
+        n.setdefault(f"media/audio/{kind}", Node(f"media/audio/{kind}", DIR, 0o755, 0, 0))
+        for name in names:
+            put(f"media/audio/{kind}/{name.rsplit('/', 1)[-1]}.ogg", (sounds / f"{name}.ogg").read_bytes())
     return n
 
 

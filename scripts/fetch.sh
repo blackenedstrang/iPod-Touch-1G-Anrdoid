@@ -20,7 +20,8 @@ get kernel "$KERNEL_REPO" "$KERNEL_REV"
 get openiboot "$OPENIBOOT_REPO" "$OPENIBOOT_REV"
 get idroid-vendor "$IDROID_VENDOR_REPO" "$IDROID_VENDOR_REV"
 get toolchain "$TOOLCHAIN_REPO" "$TOOLCHAIN_REV"
-for t in kernel openiboot; do
+get wpa_supplicant_6 "$WPA_REPO" "$WPA_REV"
+for t in kernel openiboot wpa_supplicant_6; do
 	for p in ../patches/$t/*.patch; do
 		git -C $t apply "$PWD/$p"
 	done
@@ -28,3 +29,13 @@ done
 
 [ -f sdk.zip ] || curl -fsSL -o sdk.zip "$SDK_URL"
 echo "$SDK_SHA1  sdk.zip" | sha1sum -c -
+
+# The clicks, alarms and notifications the SDK image names but leaves out.
+rm -rf sounds && mkdir sounds
+curl -fsSL "$SOUNDS_URL" | tar -xz -C sounds
+
+# Android's C library and headers for API 8; the compiler is the one above.
+[ -f ndk.tar.bz2 ] || curl -fsSL -o ndk.tar.bz2 "$NDK_URL"
+echo "$NDK_SHA1  ndk.tar.bz2" | sha1sum -c -
+rm -rf ndk && mkdir ndk
+tar -xjf ndk.tar.bz2 -C ndk --strip-components=1 --wildcards '*/platforms'

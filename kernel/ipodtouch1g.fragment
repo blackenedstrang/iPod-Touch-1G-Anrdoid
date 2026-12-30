@@ -43,6 +43,9 @@ CONFIG_USB_ANDROID_ADB=y
 CONFIG_LIBERTAS=y
 CONFIG_LIBERTAS_SDIO=y
 CONFIG_SDIO_IPHONE=y
+# Android loads and unloads native/wlan to turn Wi-Fi on and off
+CONFIG_MODULES=y
+CONFIG_MODULE_UNLOAD=y
 
 # Audio: only the WM8758 machine driver is needed
 CONFIG_SND_APPLE_IPHONE=y

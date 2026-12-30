@@ -38,7 +38,7 @@ def shim():
         0xE3A02C01,  # mov r2, #0x100   -> TAGS
         0xE12FFF13,  # bx r3
     )
-    data = (0x00010300, 0x3890005C, MACHINE, KERNEL)
+    data = (0x00010300, 0x38900074, MACHINE, KERNEL)
     # add r2, pc, #n: pc reads two instructions ahead of the first one
     code = (0xE28F2000 | (4 * len(code) - 4),) + code
     return struct.pack(f"<{len(code) + len(data)}I", *code, *data)

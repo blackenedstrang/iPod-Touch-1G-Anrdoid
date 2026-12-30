@@ -1,0 +1,33 @@
+iphone: battery reads as discharging when unplugged; log less
+
+diff --git a/arch/arm/mach-apple_iphone/pcf50633.c b/arch/arm/mach-apple_iphone/pcf50633.c
+index 1c863021..fe715989 100644
+--- a/arch/arm/mach-apple_iphone/pcf50633.c
++++ b/arch/arm/mach-apple_iphone/pcf50633.c
+@@ -54,7 +54,7 @@ static void iphone_battery_update_status(struct pcf50633 *pcf, void *unused, int
+ 	if(level > 100)
+ 		level = 100;
+ 	
+-	dev_info(pcf50633->dev, "V:%d, L:%d\n", voltage, level);
++	dev_dbg(pcf50633->dev, "V:%d, L:%d\n", voltage, level);
+ 
+ 	iphone_battery_info.voltage = voltage;
+ 	iphone_battery_info.level = level;
+@@ -91,7 +91,7 @@ static int iphone_battery_get_property(struct power_supply *psy,
+ 	else
+ 		dev_err(pcf50633->dev, "failed to contact mbc for charging state.\n");
+ 
+-	dev_info(pcf50633->dev, "status: %d, charging: %d.\n", status, charging);
++	dev_dbg(pcf50633->dev, "status: %d, charging: %d.\n", status, charging);
+ 
+ 	switch (psp) {
+ 		case POWER_SUPPLY_PROP_STATUS:
+@@ -104,7 +104,7 @@ static int iphone_battery_get_property(struct power_supply *psy,
+ 			}
+ 			else
+ 			{
+-			    val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
++			    val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
+ 			}
+ 			break;
+ 		case POWER_SUPPLY_PROP_HEALTH:
