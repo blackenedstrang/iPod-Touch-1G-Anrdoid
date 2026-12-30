@@ -1,0 +1,183 @@
+hfsplus: "nometa" mount option
+
+Write only the data blocks of existing files. The volume header, B-trees
+and bitmap stay as iPhone OS left them, so its volume is never marked
+dirty by us, and a volume that was not cleanly unmounted stays usable.
+Creating, removing, renaming and extending files is refused.
+
+diff --git a/fs/hfsplus/dir.c b/fs/hfsplus/dir.c
+index 5f402367..71155a65 100644
+--- a/fs/hfsplus/dir.c
++++ b/fs/hfsplus/dir.c
+@@ -491,6 +491,10 @@ const struct inode_operations hfsplus_dir_inode_operations = {
+ 	.rename		= hfsplus_rename,
+ };
+ 
++const struct inode_operations hfsplus_dir_nometa_inode_operations = {
++	.lookup		= hfsplus_lookup,
++};
++
+ const struct file_operations hfsplus_dir_operations = {
+ 	.read		= generic_read_dir,
+ 	.readdir	= hfsplus_readdir,
+diff --git a/fs/hfsplus/extents.c b/fs/hfsplus/extents.c
+index 0022eec6..f1435caa 100644
+--- a/fs/hfsplus/extents.c
++++ b/fs/hfsplus/extents.c
+@@ -351,6 +351,9 @@ int hfsplus_file_extend(struct inode *inode)
+ 	u32 start, len, goal;
+ 	int res;
+ 
++	if (HFSPLUS_SB(sb).flags & HFSPLUS_SB_NOMETA)
++		return -EROFS;
++
+ 	if (HFSPLUS_SB(sb).alloc_file->i_size * 8 < HFSPLUS_SB(sb).total_blocks - HFSPLUS_SB(sb).free_blocks + 8) {
+ 		// extend alloc file
+ 		printk(KERN_ERR "hfs: extend alloc file! (%Lu,%u,%u)\n", HFSPLUS_SB(sb).alloc_file->i_size * 8,
+@@ -443,6 +446,8 @@ void hfsplus_file_truncate(struct inode *inode)
+ 
+ 	dprint(DBG_INODE, "truncate: %lu, %Lu -> %Lu\n", inode->i_ino,
+ 	       (long long)HFSPLUS_I(inode).phys_size, inode->i_size);
++	if (HFSPLUS_SB(sb).flags & HFSPLUS_SB_NOMETA)
++		return;
+ 	if (inode->i_size > HFSPLUS_I(inode).phys_size) {
+ 		struct address_space *mapping = inode->i_mapping;
+ 		struct page *page;
+diff --git a/fs/hfsplus/hfsplus_fs.h b/fs/hfsplus/hfsplus_fs.h
+index 5c10d803..c7d52c37 100644
+--- a/fs/hfsplus/hfsplus_fs.h
++++ b/fs/hfsplus/hfsplus_fs.h
+@@ -152,6 +152,7 @@ struct hfsplus_sb_info {
+ #define HFSPLUS_SB_FORCE	0x0004
+ #define HFSPLUS_SB_HFSX		0x0008
+ #define HFSPLUS_SB_CASEFOLD	0x0010
++#define HFSPLUS_SB_NOMETA	0x0020	/* write file data only */
+ 
+ 
+ struct hfsplus_inode_info {
+@@ -314,6 +315,7 @@ int hfsplus_rename_cat(u32, struct inode *, struct qstr *,
+ 
+ /* dir.c */
+ extern const struct inode_operations hfsplus_dir_inode_operations;
++extern const struct inode_operations hfsplus_dir_nometa_inode_operations;
+ extern const struct file_operations hfsplus_dir_operations;
+ 
+ /* extents.c */
+diff --git a/fs/hfsplus/inode.c b/fs/hfsplus/inode.c
+index 1bcf597c..34fc29a1 100644
+--- a/fs/hfsplus/inode.c
++++ b/fs/hfsplus/inode.c
+@@ -417,7 +417,9 @@ int hfsplus_cat_read_inode(struct inode *inode, struct hfs_find_data *fd)
+ 		inode->i_ctime = hfsp_mt2ut(folder->attribute_mod_date);
+ 		HFSPLUS_I(inode).create_date = folder->create_date;
+ 		HFSPLUS_I(inode).fs_blocks = 0;
+-		inode->i_op = &hfsplus_dir_inode_operations;
++		inode->i_op = (HFSPLUS_SB(inode->i_sb).flags & HFSPLUS_SB_NOMETA) ?
++			&hfsplus_dir_nometa_inode_operations :
++			&hfsplus_dir_inode_operations;
+ 		inode->i_fop = &hfsplus_dir_operations;
+ 	} else if (type == HFSPLUS_FILE) {
+ 		struct hfsplus_cat_file *file = &entry.file;
+diff --git a/fs/hfsplus/options.c b/fs/hfsplus/options.c
+index 3fcbb0e1..60c59556 100644
+--- a/fs/hfsplus/options.c
++++ b/fs/hfsplus/options.c
+@@ -22,7 +22,7 @@ enum {
+ 	opt_umask, opt_uid, opt_gid,
+ 	opt_part, opt_session, opt_nls,
+ 	opt_nodecompose, opt_decompose,
+-	opt_force, opt_err
++	opt_force, opt_nometa, opt_err
+ };
+ 
+ static const match_table_t tokens = {
+@@ -37,6 +37,7 @@ static const match_table_t tokens = {
+ 	{ opt_decompose, "decompose" },
+ 	{ opt_nodecompose, "nodecompose" },
+ 	{ opt_force, "force" },
++	{ opt_nometa, "nometa" },
+ 	{ opt_err, NULL }
+ };
+ 
+@@ -150,6 +151,9 @@ int hfsplus_parse_options(char *input, struct hfsplus_sb_info *sbi)
+ 		case opt_force:
+ 			sbi->flags |= HFSPLUS_SB_FORCE;
+ 			break;
++		case opt_nometa:
++			sbi->flags |= HFSPLUS_SB_NOMETA;
++			break;
+ 		default:
+ 			return 0;
+ 		}
+@@ -185,5 +189,7 @@ int hfsplus_show_options(struct seq_file *seq, struct vfsmount *mnt)
+ 		seq_printf(seq, ",nls=%s", sbi->nls->charset);
+ 	if (sbi->flags & HFSPLUS_SB_NODECOMPOSE)
+ 		seq_printf(seq, ",nodecompose");
++	if (sbi->flags & HFSPLUS_SB_NOMETA)
++		seq_printf(seq, ",nometa");
+ 	return 0;
+ }
+diff --git a/fs/hfsplus/super.c b/fs/hfsplus/super.c
+index 37a23047..597c24a9 100644
+--- a/fs/hfsplus/super.c
++++ b/fs/hfsplus/super.c
+@@ -93,6 +93,8 @@ static int hfsplus_write_inode(struct inode *inode, int unused)
+ 	int ret = 0;
+ 
+ 	dprint(DBG_INODE, "hfsplus_write_inode: %lu\n", inode->i_ino);
++	if (HFSPLUS_SB(inode->i_sb).flags & HFSPLUS_SB_NOMETA)
++		return 0;
+ 	hfsplus_ext_write_extent(inode);
+ 	if (inode->i_ino >= HFSPLUS_FIRSTUSER_CNID) {
+ 		return hfsplus_cat_write_inode(inode);
+@@ -159,6 +161,11 @@ static int hfsplus_sync_fs(struct super_block *sb, int wait)
+ 
+ 	dprint(DBG_SUPER, "hfsplus_write_super\n");
+ 
++	if (HFSPLUS_SB(sb).flags & HFSPLUS_SB_NOMETA) {
++		sb->s_dirt = 0;
++		return 0;
++	}
++
+ 	lock_super(sb);
+ 	sb->s_dirt = 0;
+ 
+@@ -214,7 +221,8 @@ static void hfsplus_put_super(struct super_block *sb)
+ 
+ 	if (sb->s_dirt)
+ 		hfsplus_write_super(sb);
+-	if (!(sb->s_flags & MS_RDONLY) && HFSPLUS_SB(sb).s_vhdr) {
++	if (!(sb->s_flags & MS_RDONLY) && HFSPLUS_SB(sb).s_vhdr &&
++	    !(HFSPLUS_SB(sb).flags & HFSPLUS_SB_NOMETA)) {
+ 		struct hfsplus_vh *vhdr = HFSPLUS_SB(sb).s_vhdr;
+ 
+ 		vhdr->modify_date = hfsp_now2mt();
+@@ -259,6 +267,8 @@ static int hfsplus_remount(struct super_block *sb, int *flags, char *data)
+ {
+ 	if ((*flags & MS_RDONLY) == (sb->s_flags & MS_RDONLY))
+ 		return 0;
++	if (HFSPLUS_SB(sb).flags & HFSPLUS_SB_NOMETA)
++		return 0;
+ 	if (!(*flags & MS_RDONLY)) {
+ 		struct hfsplus_vh *vhdr = HFSPLUS_SB(sb).s_vhdr;
+ 		struct hfsplus_sb_info sbi;
+@@ -379,7 +389,9 @@ static int hfsplus_fill_super(struct super_block *sb, void *data, int silent)
+ 	sb->s_op = &hfsplus_sops;
+ 	sb->s_maxbytes = MAX_LFS_FILESIZE;
+ 
+-	if (!(vhdr->attributes & cpu_to_be32(HFSPLUS_VOL_UNMNT))) {
++	if (sbi->flags & HFSPLUS_SB_NOMETA) {
++		/* only data blocks of existing files will be written */
++	} else if (!(vhdr->attributes & cpu_to_be32(HFSPLUS_VOL_UNMNT))) {
+ 		printk(KERN_WARNING "hfs: Filesystem was not cleanly unmounted, "
+ 		       "running fsck.hfsplus is recommended.  mounting read-only.\n");
+ 		sb->s_flags |= MS_RDONLY;
+@@ -447,7 +459,7 @@ static int hfsplus_fill_super(struct super_block *sb, void *data, int silent)
+ 	} else
+ 		hfs_find_exit(&fd);
+ 
+-	if (sb->s_flags & MS_RDONLY)
++	if ((sb->s_flags & MS_RDONLY) || (sbi->flags & HFSPLUS_SB_NOMETA))
+ 		goto out;
+ 
+ 	/* H+LX == hfsplusutils, H+Lx == this driver, H+lx is unused

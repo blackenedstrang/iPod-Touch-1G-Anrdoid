@@ -12,9 +12,9 @@ MOUNTS = {
     "userdata": f"mount ext3 loop@{HOST_DIR}/userdata.img /data nosuid nodev",
     "cache": f"mount ext3 loop@{HOST_DIR}/cache.img /cache nosuid nodev",
 }
-# "force": Linux keeps journaled HFS+ read-only without it. The images are
-# preallocated, so writes to them do not change HFS+ metadata.
-MEDIA_MOUNT = "mount hfsplus /dev/block/nand0p2 /ipod noatime force"
+# "nometa" is ours (patches/kernel/0007): write file data only, never change the
+# volume's own structures. The images are preallocated, so that is enough.
+MEDIA_MOUNT = "mount hfsplus /dev/block/nand0p2 /ipod noatime nometa"
 DISABLED_SERVICES = ("ril-daemon", "dbus", "flash_recovery")
 
 

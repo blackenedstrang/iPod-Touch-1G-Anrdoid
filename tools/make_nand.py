@@ -119,6 +119,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("out", type=pathlib.Path)
     p.add_argument("files", nargs="+", type=pathlib.Path)
+    p.add_argument("--menu", type=pathlib.Path, help="/boot/menu.lst for openiBoot on the system volume")
     a = p.parse_args()
     if a.out.exists():
         shutil.rmtree(a.out)
@@ -136,6 +137,14 @@ def main():
         vol.seek(0)
         for i in range(size // PAGE):
             user(start + i, vol.read(PAGE))
+        if a.menu:
+            vol.seek(0)
+            vol.truncate()
+            size0 = hfsplus.build(vol, "boot", [("menu.lst", a.menu)], spare_bytes=1 << 20)
+            assert size0 <= 1024 * PAGE
+            vol.seek(0)
+            for i in range(size0 // PAGE):
+                user(63 + i, vol.read(PAGE))
     print(f"{a.out}: {size >> 20} MB media partition at page {start}")
 
 

@@ -1,0 +1,32 @@
+Fix menu.lst parsing
+
+- A line ending in a quoted argument kept stale characters after it: the
+  initrd path became "android.img.gzz\"" and the kernel arguments likewise.
+- The line table was one entry too short.
+
+diff --git a/scripting.c b/scripting.c
+index 150777b..cb49610 100644
+--- a/scripting.c
++++ b/scripting.c
+@@ -151,7 +151,7 @@ char **script_split_file(char *_data, uint32_t _sz, uint32_t *_count)
+ 		ptr++;
+ 	}	
+ 
+-	char **ret = malloc(sizeof(char**)*count);
++	char **ret = malloc(sizeof(char**)*(count+1));	// each line's end adds one
+ 	ptr = _data;
+ 	ret[0] = ptr;
+ 	int i = 1;
+diff --git a/util.c b/util.c
+index 2f5ea3c..952151f 100644
+--- a/util.c
++++ b/util.c
+@@ -414,6 +414,8 @@ char** tokenize(char* commandline, int* argc)
+ 		else forceArg = FALSE;
+ 	}
+ 
++	*write = 0;	// removed quotes leave write short of the end
++
+ 	*argc = args;
+ 	return arguments;
+ }

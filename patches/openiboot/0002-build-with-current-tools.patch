@@ -2,13 +2,16 @@ Build with Python 3 SCons, gcc 4.6 and a PIE-default host gcc
 
 - SCons scripts: has_key, print, bytes/str, locals() and dict iteration.
 - Drop the --nostdlib duplicate that gcc 4.6 rejects.
+- Build with -fno-short-enums: arm-eabi gcc makes small enums one byte, but the
+  assembly's packed TaskDescriptor has four. Without it the interrupt lock
+  count is misplaced and the first flash read hangs.
 - Build with -fno-strict-aliasing: the code type-puns widely.
 - Only two warning classes stop being errors. ftl.c: the last branch is a
   plain else (same behaviour) so gcc sees every path assigns the candidate.
 - mk8900image: link the prebuilt non-PIC archives with -no-pie.
 
 diff --git a/SConstruct b/SConstruct
-index 749195d..d4393db 100644
+index 749195d..8d8d8ad 100644
 --- a/SConstruct
 +++ b/SConstruct
 @@ -25,7 +25,8 @@ env.Append(CPPDEFINES=[
@@ -17,7 +20,7 @@ index 749195d..d4393db 100644
  	])
 -env.Append(CPPFLAGS = ['-Wall', '-Werror', '-O2', '-Ttext=0x0'])
 +env.Append(CPPFLAGS = ['-Wall', '-Werror', '-O2', '-Ttext=0x0',
-+	'-fno-strict-aliasing', '-Wno-error=unused-but-set-variable', '-Wno-error=switch'])
++	'-fno-short-enums', '-fno-strict-aliasing', '-Wno-error=unused-but-set-variable', '-Wno-error=switch'])
  Export('env')
  
  def localize(env, ls):

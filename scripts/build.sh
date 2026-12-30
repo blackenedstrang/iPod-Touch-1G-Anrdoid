@@ -21,3 +21,4 @@ python3 tools/build_android.py work/sdk.zip out \
 
 CROSS="$top/work/toolchain/bin/arm-eabi-" scons -C work/openiboot iPodTouch1G
 cp work/openiboot/ipt_1g_openiboot work/openiboot/ipt_1g_openiboot.img3 out/
+work/toolchain/bin/arm-eabi-objcopy -O binary out/ipt_1g_openiboot out/ipt_1g_openiboot.bin  # for the emulator
