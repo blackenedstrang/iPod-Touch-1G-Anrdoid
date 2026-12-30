@@ -1,4 +1,5 @@
 """Run with: python3 -m unittest discover -s tests (needs e2fsprogs)."""
+import gzip
 import os
 import stat
 import struct
@@ -10,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
+import extract_touch_fw as touch  # noqa: E402
 from ipt1g import android, cpio, extfs, yaffs2  # noqa: E402
 
 DEVICE = ROOT / "device/ipt1g"
@@ -97,6 +99,27 @@ class Android(unittest.TestCase):
         for line in text.splitlines():
             self.assertRegex(line, r"^(title|auto|machine_id|kernel|initrd)\b")
         self.assertIn(f"androidboot.hardware=ipt1g", text)
+
+
+class TouchFirmware(unittest.TestCase):
+    PLIST = {"A": {"Constructed Firmware": b"old", "Version": "0x0026"},
+             "B": {"Constructed Firmware": b"new", "Version": "0x0033"}}
+
+    def test_picks_the_1g_entry(self):
+        self.assertEqual(touch.pick(list(touch.find(self.PLIST))), b"new")
+        keyed = {"0x0033": {"Constructed Firmware": b"k"}, "0x0049": {"Constructed Firmware": b"x"}}
+        self.assertEqual(touch.pick(list(touch.find(keyed))), b"k")
+        self.assertEqual(touch.pick(list(touch.find(self.PLIST)), "/A/Constructed Firmware"), b"old")
+
+    def test_ambiguous_is_an_error(self):
+        blobs = list(touch.find({"A": {"Constructed Firmware": b"a"}, "B": {"Constructed Firmware": b"b"}}))
+        self.assertRaises(LookupError, touch.pick, blobs)
+
+    def test_added_archive_follows_the_ramdisk(self):
+        out = touch.add_to_ramdisk(gzip.compress(b"base"), b"fw")
+        self.assertTrue(out.startswith(gzip.compress(b"base")[:4]))
+        second = gzip.decompress(out[out.rindex(b"\x1f\x8b\x08"):])
+        self.assertEqual(cpio.read(second)[touch.TARGET].data, b"fw")
 
 
 class ExtFs(unittest.TestCase):

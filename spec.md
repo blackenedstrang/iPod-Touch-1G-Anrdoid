@@ -57,8 +57,10 @@ acceleration (no open driver for the MBX).
    this userspace needs the same.
 4. **Firmware timing.** The touch driver asks for `zephyr2.bin` before `/system`
    is mounted, so the ramdisk carries `/system/etc/firmware` too.
-5. **HFS+.** Linux mounts journaled HFS+ read-only unless given `force`. Images
-   are preallocated so that writes stay inside existing extents.
+5. **HFS+.** Linux cannot replay the volume's journal and must not change its
+   structures. Our `nometa` mount option (kernel/0007) writes file data only;
+   images are preallocated, so that is enough. iPhone OS must have been shut
+   down cleanly after the images were copied.
 6. **menu.lst.** openiBoot's parser stops at the first failing line and drops a
    last line without a newline: no comments, no blank lines, final newline.
 7. **Apple files.** Touch firmware comes from the owner's device. It is never

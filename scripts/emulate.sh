@@ -10,10 +10,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 emu=work/emu
 mkdir -p $emu/overlay
-[ -d $emu/nand ] || python3 tools/make_nand.py $emu/nand --menu out/menu.lst \
-	out/system.img out/userdata.img out/cache.img out/zImage out/android.img.gz
 loads=$(python3 tools/qemu_boot.py out/zImage out/android.img.gz $emu \
 	--cmdline "console=ttyS0,115200 root=/dev/ram0 init=/init rw androidboot.hardware=ipt1g ${CMDLINE:-}")
+if [ ! -d $emu/nand ]; then
+	# initrd.gz is android.img.gz plus a stand-in touch firmware
+	mkdir -p $emu/files
+	cp $emu/initrd.gz $emu/files/android.img.gz
+	python3 tools/make_nand.py $emu/nand --menu out/menu.lst \
+		out/system.img out/userdata.img out/cache.img out/zImage $emu/files/android.img.gz
+fi
 iboot=$emu/shim.bin
 if [ "${BOOT:-}" = openiboot ]; then
 	iboot=out/ipt_1g_openiboot.bin loads=

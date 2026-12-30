@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build everything into out/. Run scripts/fetch.sh first.
-# TOUCH_FW=path/to/zephyr2.bin adds your iPod's own touch firmware.
+# The touch firmware is added later, by scripts/install_ipod.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 top=$PWD
@@ -17,8 +17,9 @@ kmake -j"$(nproc)" zImage
 cp out/kernel/arch/arm/boot/zImage out/zImage
 
 python3 tools/build_android.py work/sdk.zip out \
-	--wifi-firmware work/idroid-vendor/common/libertas ${TOUCH_FW:+--touch-firmware "$TOUCH_FW"}
+	--wifi-firmware work/idroid-vendor/common/libertas
 
 CROSS="$top/work/toolchain/bin/arm-eabi-" scons -C work/openiboot iPodTouch1G
 cp work/openiboot/ipt_1g_openiboot work/openiboot/ipt_1g_openiboot.img3 out/
 work/toolchain/bin/arm-eabi-objcopy -O binary out/ipt_1g_openiboot out/ipt_1g_openiboot.bin  # for the emulator
+(cd out && sha256sum zImage ipt_1g_openiboot.img3 >>SHA256SUMS)

@@ -3,12 +3,10 @@
 directly: a small shim in place of iBoot, ATAGs, and blank bootrom/NOR.
 Addresses and tags follow openiBoot's boot_linux(). No Apple code is used."""
 import argparse
-import gzip
 import pathlib
-import stat
 import struct
 
-from ipt1g import cpio
+import extract_touch_fw
 
 MACHINE = 1506  # APPLE_IPHONE, the only machine the kernel registers
 RAM = 0x08000000  # where the emulator loads; the CPU sees the same RAM at 0
@@ -54,13 +52,6 @@ def touch_firmware():
     return b"\x18\xe1\x30\x01" + head + struct.pack(">H", total(head)) + bytes(8)
 
 
-def initrd(image):
-    """The ramdisk plus the touch firmware, as a second archive."""
-    path = "system/etc/firmware/zephyr2.bin"
-    extra = {path: cpio.Entry(path, stat.S_IFREG | 0o644, touch_firmware())}
-    return image + bytes(-len(image) % 4) + gzip.compress(cpio.write(extra), mtime=0)
-
-
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("zimage", type=pathlib.Path)
@@ -70,7 +61,7 @@ def main():
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / "shim.bin").write_bytes(shim())
-    ramdisk = initrd(a.initrd.read_bytes())
+    ramdisk = extract_touch_fw.add_to_ramdisk(a.initrd.read_bytes(), touch_firmware())
     (a.out / "initrd.gz").write_bytes(ramdisk)
     (a.out / "atags.bin").write_bytes(atags(a.cmdline, len(ramdisk)))
     (a.out / "bootrom.bin").write_bytes(b"\0" * 0x10000)
