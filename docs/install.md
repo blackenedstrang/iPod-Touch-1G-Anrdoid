@@ -2,7 +2,8 @@
 
 > **Read first.** This build boots and works in an emulated iPod touch 1G,
 > through the same bootloader and files used below. **Nobody has run it on a real
-> iPod yet.** You would be the first. Steps marked *(untested)* could only be
+> iPod yet.** You would be the first, so use an iPod whose contents you can
+> afford to lose. Step 2 erases it. Steps marked *(untested)* could only be
 > checked against source code or a simulated iPod.
 >
 > Works in the emulator: home screen, apps, touch, both buttons, saved
@@ -25,8 +26,12 @@ Your iPod keeps iPhone OS. Android lives in one folder next to it, and turning
 the iPod off and on always brings iPhone OS back. The price: **each Android
 start needs the Mac** (step 5, two commands).
 
-You need: an iPod touch **1st generation** (model A1213), a 30-pin cable, about
-450 MB free on the iPod, and `ipod-android.tar.gz`. On a Mac with only USB-C
+**Check the iPod first.** Only the **1st generation** works: the back says
+**A1213**, there are no volume buttons on the side, and the back has a black
+plastic corner. Any other model: stop here.
+
+You also need a 30-pin cable, about 450 MB free on the iPod, and
+`ipod-android.tar.gz`. On a Mac with only USB-C
 ports use a plain USB-C-to-A adapter, not a hub or dock.
 
 ## 1. Prepare the Mac
@@ -34,7 +39,8 @@ ports use a plain USB-C-to-A adapter, not a hub or dock.
     xcode-select --install
     brew install libirecovery libusbmuxd     # needs Homebrew, https://brew.sh
 
-Double-click `ipod-android.tar.gz` in Downloads to unpack it.
+Double-click `ipod-android.tar.gz` (Safari may have shortened it to `.tar`) in
+Downloads to unpack it into the folder `ipod-android`.
 
 ## 2. Put jailbroken iPhone OS 3.1.3 on the iPod *(untested)*
 
@@ -61,7 +67,7 @@ Leave the iPod on and unlocked, connected by cable. In one Terminal window:
 In a second one:
 
     cd ~/Downloads/ipod-android
-    scripts/install_ipod.sh
+    bash scripts/install_ipod.sh
 
 The password is `alpine`. The script checks that this is the right iPod model,
 takes the touch-screen firmware from the iPod itself (Apple's, so it cannot be
@@ -105,30 +111,31 @@ iPhone OS.
 - Change a setting, power off, start Android again: is it still changed?
 - Does iPhone OS still start, with everything in place?
 
-Send me what you see; a photo of the last lines on screen is enough if it stops.
+Write down what you see. If it stops, a photo of the last lines on the screen is
+the most useful thing to pass on.
 
 ## If something goes wrong
 
 | What you see | Do this |
 |---|---|
 | iPod frozen or black | Hold Home and Sleep together for about 10 seconds |
-| Android crashed or the battery died | Start iPhone OS once and power it off normally before the next Android start. It repairs its flash records much faster than our boot menu, which can sit at "restore scanning" for many minutes |
+| Android crashed or the battery died | Start iPhone OS once and power it off normally before the next Android start. Otherwise the boot menu, and then Android, each repair the flash records first and can sit at "restore scanning" for 10 minutes or more |
 | Stuck at "Connect to iTunes" | `irecovery -n` |
 | Nothing happens after `irecovery -c go` | The boot loader is not patched: repeat step 2 |
 | `irecovery` finds no device | Another cable or port, no hub; `irecovery -m` shows the mode |
-| "no SSH connection" | Is `iproxy` running, the iPod unlocked, OpenSSH installed? Over Wi-Fi: `IPOD=192.168.x.x PORT=22 scripts/install_ipod.sh` |
+| "no SSH connection" | Is `iproxy` running, the iPod unlocked, OpenSSH installed? Over Wi-Fi: `IPOD=192.168.x.x PORT=22 bash scripts/install_ipod.sh` |
 | "could not choose the firmware" | See below |
 | iPhone OS does not start | Repeat step 2 |
 
 Choosing the touch firmware by hand: copy `iPod.mtprops` from
 `/usr/share/firmware/multitouch/` on the iPod, run
-`python3 tools/extract_touch_fw.py iPod.mtprops`, and send me the list it prints.
+`python3 tools/extract_touch_fw.py iPod.mtprops`, and pass on the list it prints.
 
 ## Remove or update
 
 - **Remove:** `ssh -p 2222 -o HostKeyAlgorithms=+ssh-rsa root@127.0.0.1`, then delete
   `/private/var/idroid` and `/boot/menu.lst`.
-- **Update:** run `scripts/install_ipod.sh` from the new package. Your Android
+- **Update:** run `bash scripts/install_ipod.sh` from the new package. Your Android
   data is kept; `--wipe` starts fresh.
 - **Do not install openiBoot permanently** (its `install` command) yet. That
   rewrites the iPod's boot chip and is only sensible after step 6 passes.

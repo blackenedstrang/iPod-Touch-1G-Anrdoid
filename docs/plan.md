@@ -41,7 +41,9 @@ Known and accepted for now:
 
 - After a crash or power cut both openiBoot and the kernel rebuild the flash
   tables by reading every page of every empty block. On a mostly empty flash
-  that takes many minutes. Starting iPhone OS once avoids it.
+  that took openiBoot 573 s in the emulator, and the kernel then repeats it,
+  because openiBoot does not save its result. Starting iPhone OS once should
+  avoid both.
 - openiBoot's menu reads the buttons only while a cable is attached.
 - `ttyS0` stays silent after decompression; the console is on the screen.
 
