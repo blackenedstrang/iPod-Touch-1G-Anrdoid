@@ -3,9 +3,8 @@
 A port of Android 2.2 to the first iPod touch (iPod1,1 / N45AP), built from the
 iDroid project's kernel and bootloader and Google's stock ARMv5 system image.
 
-**Status: does not boot yet.** The Android images build and pass their checks.
-The kernel and bootloader changes are written but not compiled, and nothing has
-run on an emulator or an iPod. Details: [docs/plan.md](docs/plan.md).
+**Status: does not boot yet.** The kernel, the bootloader and the Android images
+all build from a clean fetch. Nothing has run on an emulator or an iPod yet. Details: [docs/plan.md](docs/plan.md).
 
 - [spec.md](spec.md): goal, decisions, requirements, acceptance
 - [docs/hardware.md](docs/hardware.md): device and driver map

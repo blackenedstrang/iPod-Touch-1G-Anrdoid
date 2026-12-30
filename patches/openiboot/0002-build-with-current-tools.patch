@@ -1,0 +1,164 @@
+Build with Python 3 SCons, gcc 4.6 and a PIE-default host gcc
+
+- SCons scripts: has_key, print, bytes/str, locals() and dict iteration.
+- Drop the --nostdlib duplicate that gcc 4.6 rejects.
+- Build with -fno-strict-aliasing: the code type-puns widely.
+- Only two warning classes stop being errors. ftl.c: the last branch is a
+  plain else (same behaviour) so gcc sees every path assigns the candidate.
+- mk8900image: link the prebuilt non-PIC archives with -no-pie.
+
+diff --git a/SConstruct b/SConstruct
+index 749195d..d4393db 100644
+--- a/SConstruct
++++ b/SConstruct
+@@ -25,7 +25,8 @@ env.Append(CPPDEFINES=[
+ 	'OPENIBOOT_VERSION='+version,
+ 	'OPENIBOOT_VERSION_BUILD='+GetGitCommit(),
+ 	])
+-env.Append(CPPFLAGS = ['-Wall', '-Werror', '-O2', '-Ttext=0x0'])
++env.Append(CPPFLAGS = ['-Wall', '-Werror', '-O2', '-Ttext=0x0',
++	'-fno-strict-aliasing', '-Wno-error=unused-but-set-variable', '-Wno-error=switch'])
+ Export('env')
+ 
+ def localize(env, ls):
+diff --git a/mk8900image/SConscript b/mk8900image/SConscript
+index 0db5375..5dfd6ef 100644
+--- a/mk8900image/SConscript
++++ b/mk8900image/SConscript
+@@ -3,7 +3,9 @@ Import("*")
+ import platform
+ 
+ libs = []
++link = []
+ if platform.system() == 'Linux':
++	link = ['-no-pie']
+ 	if platform.machine() == 'x86_64':
+ 		libs += ["x86_64/libxpwn.a", "x86_64/libcommon.a"]
+ 	else:
+@@ -12,7 +14,7 @@ if platform.system() == 'Linux':
+ if platform.system() == 'Darwin':
+ 	libs += ["mac-x86/libxpwn.a", "mac-x86/libcommon.a"]
+ 
+-mk8900image = henv.Program('mk8900image', ['mk8900image.c'] + libs, LIBPATH='/usr/X11/lib', LIBS=['m', 'dl', 'png', 'crypto', 'z'])
++mk8900image = henv.Program('mk8900image', ['mk8900image.c'] + libs, LIBPATH='/usr/X11/lib', LINKFLAGS=link, LIBS=['m', 'dl', 'png', 'crypto', 'z'])
+ 
+ def generate_actions(source, target, env, for_sig=False, **kw):
+ 	Depends(target, mk8900image)
+diff --git a/plat-s5l8900/ftl.c b/plat-s5l8900/ftl.c
+index 56a5e09..9b445a2 100644
+--- a/plat-s5l8900/ftl.c
++++ b/plat-s5l8900/ftl.c
+@@ -1250,7 +1250,7 @@ static int FTL_Restore() {
+ 				newLCandidateUSN = mapCandidateUSN;
+ 				mapCandidate = candidate;
+ 				mapCandidateUSN = candidateUSN;
+-			} else if(!origMCSeq && !newMCSeq)
++			} else
+ 			{	
+ 				if(mapCandidateUSN > candidateUSN)
+ 				{
+diff --git a/scons/ARMEnvironment.SConscript b/scons/ARMEnvironment.SConscript
+index 904b65b..a2b400e 100644
+--- a/scons/ARMEnvironment.SConscript
++++ b/scons/ARMEnvironment.SConscript
+@@ -10,13 +10,13 @@ def ARMEnvironment(*a, **kw):
+ 	env.Append(CPPPATH = ['#includes'])
+ 	env.Append(CPPFLAGS = plat_flags+['-nostdlib'])
+ 	env.Append(ASPPFLAGS = ['-xassembler-with-cpp'])
+-	env.Append(LINKFLAGS = plat_flags+['-nostdlib', '--nostdlib', '-Ttext=0x0'])
++	env.Append(LINKFLAGS = plat_flags+['-nostdlib', '-Ttext=0x0'])
+ 	env.Append(LIBS = ['gcc'])
+ 
+ 	env['PROGSUFFIX'] = ''
+ 
+-	if not env.has_key("CROSS"):
+-		if env['ENV'].has_key("CROSS"):
++	if "CROSS" not in env:
++		if "CROSS" in env['ENV']:
+ 			env['CROSS'] = env['ENV']['CROSS']
+ 		else:
+ 			env["CROSS"] = 'arm-elf-'
+diff --git a/scons/Doxygen.SConscript b/scons/Doxygen.SConscript
+index 597ae83..61df7fb 100644
+--- a/scons/Doxygen.SConscript
++++ b/scons/Doxygen.SConscript
+@@ -78,7 +78,7 @@ def DoxyfileParse(file_contents):
+          append_data( data, key, new_data, '\\' )
+ 
+    # compress lists of len 1 into single strings
+-   for k, v in data.items():
++   for k, v in list(data.items()):
+       if len(v) == 0:
+          data.pop(k)
+ 
+@@ -109,7 +109,7 @@ def DoxySourceScan(node, env, path):
+ 
+    sources = []
+ 
+-   data = DoxyfileParse(node.get_contents())
++   data = DoxyfileParse(node.get_text_contents())
+ 
+    recursive = data.get("RECURSIVE") == "YES"
+ 
+@@ -153,7 +153,7 @@ def DoxyEmitter(source, target, env):
+       "XML": ("NO", "xml"),
+    }
+ 
+-   data = DoxyfileParse(source[0].get_contents())
++   data = DoxyfileParse(source[0].get_text_contents())
+ 
+    targets = []
+    out_dir = data.get("OUTPUT_DIRECTORY", ".")
+diff --git a/scons/Git.SConscript b/scons/Git.SConscript
+index bc493ed..8f779cb 100644
+--- a/scons/Git.SConscript
++++ b/scons/Git.SConscript
+@@ -1,7 +1,7 @@
+ import subprocess
+ 
+ def GetGitCommit():
+-	p = subprocess.Popen('git log | head -n1 | cut -b8-14', shell=True, stdout=subprocess.PIPE)
++	p = subprocess.Popen('git log | head -n1 | cut -b8-14', shell=True, stdout=subprocess.PIPE, universal_newlines=True)
+ 	ret,smth = p.communicate()
+ 	return ret[:-1]
+ Export('GetGitCommit')
+diff --git a/scons/Module.SConscript b/scons/Module.SConscript
+index 5e07194..e6ee949 100644
+--- a/scons/Module.SConscript
++++ b/scons/Module.SConscript
+@@ -35,7 +35,7 @@ class Module:
+ 			env.Append(**a)
+ 
+ def FindModule(env, name):
+-	if env['MODULES'] != None and env['MODULES'].has_key(name):
++	if env['MODULES'] != None and name in env["MODULES"]:
+ 		return env['MODULES'][name]
+ 
+ 	return None
+@@ -58,7 +58,7 @@ env.AddMethod(CreateModule, "CreateModule")
+ def AddModule(env, name):
+ 	mod = env.FindModule(name)
+ 	if mod is None:
+-		print "No such module %s." % name
++		print("No such module %s." % name)
+ 		return None
+ 
+ 	mod.Add(env)
+@@ -130,15 +130,8 @@ def OpenIBootTarget(env, name, fname, flag, sources, img3template=None):
+ 		Alias(name, bin)
+ 		Alias(name+'D', dbin)
+ 
+-	locals()[elf_name] = elf
+-	locals()[delf_name] = delf
+-	locals()[bin_name] = bin
+-	locals()[dbin_name] = dbin
+-	locals()[img3_name] = img3
+-	locals()[dimg3_name] = dimg3
+-
+-	Export([elf_name, bin_name, img3_name,
+-			delf_name, dbin_name, dimg3_name])
++	Export({elf_name: elf, bin_name: bin, img3_name: img3,
++			delf_name: delf, dbin_name: dbin, dimg3_name: dimg3})
+ 
+ 	return elf, bin, img3
+ env.AddMethod(OpenIBootTarget, "OpenIBootTarget")

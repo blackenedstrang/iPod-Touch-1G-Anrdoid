@@ -1,0 +1,18 @@
+rtc-pcf50633: decode the year only once
+
+With the offset option the year went through bcd2bin() twice, so any year
+from 2010 on was wrong (0x26 became 20, not 26).
+
+diff --git a/drivers/rtc/rtc-pcf50633.c b/drivers/rtc/rtc-pcf50633.c
+index f2b63d61..323f8b26 100644
+--- a/drivers/rtc/rtc-pcf50633.c
++++ b/drivers/rtc/rtc-pcf50633.c
+@@ -76,7 +76,7 @@ static void pcf2rtc_time(struct pcf50633_rtc *pcf_rtc, struct rtc_time *rtc, str
+ 	int ret;
+ 
+ 	unsigned long time = mktime(
+-		2000 + bcd2bin(bcd2bin(pcf->time[PCF50633_TI_YEAR])),	// Years
++		2000 + bcd2bin(pcf->time[PCF50633_TI_YEAR]),	// Years
+ 		bcd2bin(pcf->time[PCF50633_TI_MONTH]),					// Months
+ 		bcd2bin(pcf->time[PCF50633_TI_DAY]),					// Days
+ 		bcd2bin(pcf->time[PCF50633_TI_HOUR]),					// Hours

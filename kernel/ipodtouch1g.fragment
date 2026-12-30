@@ -13,6 +13,8 @@ CONFIG_CHARGER_PCF50633=y
 CONFIG_REGULATOR=y
 CONFIG_REGULATOR_PCF50633=y
 CONFIG_RTC_DRV_PCF50633=y
+# Time is clock + offset register, as in iOS and openiBoot; without this the driver does not compile
+CONFIG_RTC_DRV_PCF50633_OFFSET=y
 CONFIG_BACKLIGHT_PCF50633=y
 
 # Accelerometer (i2c0)

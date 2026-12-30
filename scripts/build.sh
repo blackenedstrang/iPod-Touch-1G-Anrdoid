@@ -20,4 +20,4 @@ python3 tools/build_android.py work/sdk.zip out \
 	--wifi-firmware work/idroid-vendor/common/libertas ${TOUCH_FW:+--touch-firmware "$TOUCH_FW"}
 
 CROSS="$top/work/toolchain/bin/arm-eabi-" scons -C work/openiboot iPodTouch1G
-cp work/openiboot/ipt_1g_openiboot.* out/
+cp work/openiboot/ipt_1g_openiboot work/openiboot/ipt_1g_openiboot.img3 out/

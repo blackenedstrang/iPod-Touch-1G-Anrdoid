@@ -13,7 +13,7 @@ get() { # dir repo rev
 		git -C "$1" -c advice.detachedHead=false checkout -q FETCH_HEAD
 	fi
 	git -C "$1" checkout -q -f HEAD
-	git -C "$1" clean -fdq
+	git -C "$1" clean -fdxq
 }
 
 get kernel "$KERNEL_REPO" "$KERNEL_REV"
