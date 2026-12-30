@@ -1,11 +1,11 @@
-# Emulator-only or useless on a device without modem, camera or GPS.
+# Emulator-only or useless on a device without modem, camera or GPS. SdkSetup must
+# stay: it marks the device as provisioned, without which HOME is ignored.
 app/Camera.apk
 app/CustomLocale.apk
 app/Development.apk
 app/NetSpeed.apk
 app/OpenWnn.apk
 app/PinyinIME.apk
-app/SdkSetup.apk
 app/SpeechRecorder.apk
 app/CarHome.apk
 app/CarHomeLauncher.apk

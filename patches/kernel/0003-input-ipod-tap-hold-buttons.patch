@@ -1,5 +1,5 @@
 diff --git a/drivers/input/keyboard/iphone_gpio_keys.c b/drivers/input/keyboard/iphone_gpio_keys.c
-index 37847252..3642ec83 100644
+index 37847252..814ef613 100644
 --- a/drivers/input/keyboard/iphone_gpio_keys.c
 +++ b/drivers/input/keyboard/iphone_gpio_keys.c
 @@ -26,11 +26,34 @@
@@ -37,7 +37,7 @@ index 37847252..3642ec83 100644
  };
  
  struct gpio_keys_drvdata {
-@@ -38,6 +61,52 @@ struct gpio_keys_drvdata {
+@@ -38,6 +61,62 @@ struct gpio_keys_drvdata {
  	struct gpio_button_data data[0];
  };
  
@@ -46,21 +46,31 @@ index 37847252..3642ec83 100644
 + * Both work items run on the single shared workqueue thread of this UP
 + * kernel, so the gesture state needs no further locking.
 + */
++static void gpio_keys_click(struct input_dev *input, unsigned int code)
++{
++	input_event(input, EV_KEY, code, 1);
++	input_sync(input);
++	input_event(input, EV_KEY, code, 0);
++	input_sync(input);
++}
++
 +static void gpio_keys_emit(struct gpio_button_data *bdata, unsigned int ev)
 +{
 +	unsigned int code = bdata->button->code;
++	unsigned int held = gpio_keys_held_code(code);
 +
-+	if (ev & KEY_GESTURE_TAP) {
-+		input_event(bdata->input, EV_KEY, code, 1);
-+		input_sync(bdata->input);
-+		input_event(bdata->input, EV_KEY, code, 0);
-+		input_sync(bdata->input);
++	if (ev & KEY_GESTURE_TAP)
++		gpio_keys_click(bdata->input, code);
++	if (!(ev & (KEY_GESTURE_HOLD_DOWN | KEY_GESTURE_HOLD_UP)))
++		return;
++	if (held == KEY_MENU) {
++		/* Android opens the keyboard on a long MENU press */
++		if (ev & KEY_GESTURE_HOLD_DOWN)
++			gpio_keys_click(bdata->input, held);
++		return;
 +	}
-+	if (ev & (KEY_GESTURE_HOLD_DOWN | KEY_GESTURE_HOLD_UP)) {
-+		input_event(bdata->input, EV_KEY, gpio_keys_held_code(code),
-+			    !!(ev & KEY_GESTURE_HOLD_DOWN));
-+		input_sync(bdata->input);
-+	}
++	input_event(bdata->input, EV_KEY, held, !!(ev & KEY_GESTURE_HOLD_DOWN));
++	input_sync(bdata->input);
 +}
 +
 +static void gpio_keys_hold(struct work_struct *work)
@@ -90,7 +100,7 @@ index 37847252..3642ec83 100644
  static void gpio_keys_report_event(struct work_struct *work)
  {
  	struct gpio_button_data *bdata =
-@@ -50,6 +119,7 @@ static void gpio_keys_report_event(struct work_struct *work)
+@@ -50,6 +129,7 @@ static void gpio_keys_report_event(struct work_struct *work)
  	input_event(input, type, button->code, !!state);
  	input_sync(input);
  }
@@ -98,7 +108,7 @@ index 37847252..3642ec83 100644
  
  static void gpio_keys_timer(unsigned long _data)
  {
-@@ -119,6 +189,9 @@ static int __devinit gpio_keys_probe(struct platform_device *pdev)
+@@ -119,6 +199,9 @@ static int __devinit gpio_keys_probe(struct platform_device *pdev)
  		setup_timer(&bdata->timer,
  			    gpio_keys_timer, (unsigned long)bdata);
  		INIT_WORK(&bdata->work, gpio_keys_report_event);
@@ -108,7 +118,7 @@ index 37847252..3642ec83 100644
  
  		error = gpio_request(button->gpio, button->desc ?: "gpio_keys");
  		if (error < 0) {
-@@ -162,6 +235,10 @@ static int __devinit gpio_keys_probe(struct platform_device *pdev)
+@@ -162,6 +245,10 @@ static int __devinit gpio_keys_probe(struct platform_device *pdev)
  			wakeup = 1;
  
  		input_set_capability(input, type, button->code);
@@ -119,7 +129,7 @@ index 37847252..3642ec83 100644
  	}
  
  	error = input_register_device(input);
-@@ -181,6 +258,9 @@ static int __devinit gpio_keys_probe(struct platform_device *pdev)
+@@ -181,6 +268,9 @@ static int __devinit gpio_keys_probe(struct platform_device *pdev)
  		if (pdata->buttons[i].debounce_interval)
  			del_timer_sync(&ddata->data[i].timer);
  		cancel_work_sync(&ddata->data[i].work);
@@ -129,7 +139,7 @@ index 37847252..3642ec83 100644
  		gpio_free(pdata->buttons[i].gpio);
  	}
  
-@@ -207,6 +287,9 @@ static int __devexit gpio_keys_remove(struct platform_device *pdev)
+@@ -207,6 +297,9 @@ static int __devexit gpio_keys_remove(struct platform_device *pdev)
  		if (pdata->buttons[i].debounce_interval)
  			del_timer_sync(&ddata->data[i].timer);
  		cancel_work_sync(&ddata->data[i].work);

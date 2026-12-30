@@ -8,6 +8,10 @@ iPod touch 1G: run Linux without iBoot
 - FMC: ready bit in FMCSTAT, and the chip's own program (80h/10h) and
   erase (60h/D0h) commands, which Linux issues without the ADM.
 - LCD: RGB565 windows.
+- SDIO: command status in DSTA, IRQMASK, level-triggered card interrupt.
+- SPI: bytes queued by the interrupt handler go out at its acknowledge,
+  so the events they cause are not cleared by it.
+- Touch: a contact strength above the threshold Linux applies.
 
 diff --git a/hw/arm/ipod_touch_1g.c b/hw/arm/ipod_touch_1g.c
 index b08637a..4dae0f3 100644
@@ -86,6 +90,120 @@ index 7bd39b3..51073ac 100644
      linesize = surface_stride(surface);
  
      /*
+diff --git a/hw/arm/ipod_touch_multitouch.c b/hw/arm/ipod_touch_multitouch.c
+index 244114d..d20f07d 100644
+--- a/hw/arm/ipod_touch_multitouch.c
++++ b/hw/arm/ipod_touch_multitouch.c
+@@ -702,7 +702,7 @@ static MTFrame *mt_build_frame(IPodTouchMultitouchState *s,
+         fd->x = s->profile->frame_x0 + (int)(f->x * s->profile->frame_width);
+         fd->y = s->profile->frame_y0 + (int)(f->y * s->profile->frame_height);
+         /* A contact reports a real ellipse; a lifted one reports nothing. */
+-        fd->radius1 = contact ? 100 : 0;
++        fd->radius1 = contact ? 200 : 0;     /* Linux ignores 100 and below */
+         fd->radius2 = contact ? 660 : 0;
+         fd->radius3 = contact ? 580 : 0;
+         fd->angle = 19317;
+diff --git a/hw/arm/ipod_touch_sdio.c b/hw/arm/ipod_touch_sdio.c
+index 5c4deb0..cc75312 100644
+--- a/hw/arm/ipod_touch_sdio.c
++++ b/hw/arm/ipod_touch_sdio.c
+@@ -207,12 +207,18 @@ static void backplane_read(IPodTouchSDIOState *s, uint32_t sb_addr,
+     }
+ }
+ 
++/* Only the sources enabled in IRQMASK reach the interrupt controller; Linux polls the others. */
++static void sdio_update_irq(IPodTouchSDIOState *s)
++{
++    qemu_set_irq(s->irq, (s->irq_reg & s->irq_mask) != 0);
++}
++
+ static void trigger_irq(void *opaque)
+ {
+     IPodTouchSDIOState *s = (IPodTouchSDIOState *)opaque;
+     s->irq_reg |= s->irq_pending;
+     s->irq_pending = 0;
+-    qemu_irq_raise(s->irq);
++    sdio_update_irq(s);
+ }
+ 
+ /*
+@@ -227,7 +233,7 @@ static void trigger_irq(void *opaque)
+ static void raise_irq_soon(IPodTouchSDIOState *s, uint32_t bits)
+ {
+     s->irq_reg |= bits;
+-    qemu_irq_raise(s->irq);
++    sdio_update_irq(s);
+ }
+ 
+ /* --- the SDIO device core's mailbox ------------------------------------- */
+@@ -773,6 +779,21 @@ static void sdio_exec_cmd(IPodTouchSDIOState *s)
+     }
+ }
+ 
++/* DSTA for the last command: bit 15 is a response timeout, bits 21:19 the data status (2: write accepted). */
++static uint32_t sdio_command_status(IPodTouchSDIOState *s)
++{
++    switch (s->cmd & 0x3f) {
++    case 1: case 8: case 55:            /* memory-card commands: an SDIO-only card stays silent */
++        return 1 << 15;
++    case 5:
++        return s->card_present ? 0 : 1 << 15;
++    case 53:
++        return s->arg >> 31 ? 2 << 19 : 0;
++    default:
++        return 0;
++    }
++}
++
+ static void ipod_touch_sdio_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
+ {
+     trace_sdio("%s: writing 0x%08x to 0x%08x\n", __func__, (uint32_t)value, (uint32_t)addr);
+@@ -804,12 +825,14 @@ static void ipod_touch_sdio_write(void *opaque, hwaddr addr, uint64_t value, uns
+             /* The driver writes back the status word it just read, so this is
+              * write-one-to-clear. Only drop the line once nothing is left. */
+             s->irq_reg &= ~(uint32_t)value;
+-            if (!s->irq_reg) {
+-                qemu_irq_lower(s->irq);
++            if (s->card_irq_level) {
++                s->irq_reg |= 0x2;      /* the card still holds DAT1 low */
+             }
++            sdio_update_irq(s);
+             break;
+         case SDIO_IRQMASK:
+             s->irq_mask = value;
++            sdio_update_irq(s);
+             break;
+         case SDIO_BADDR:
+             s->baddr = value;
+@@ -846,7 +869,8 @@ static uint64_t ipod_touch_sdio_read(void *opaque, hwaddr addr, unsigned size)
+         case SDIO_STAC:
+             return s->stac;
+         case SDIO_DSTA:
+-            return (1 << 0) | (1 << 4) ; // 0x1 indicates that the SDIO is ready for a CMD, (1 << 4) that the command is complete
++            /* ready for a command, sent, complete; then its outcome */
++            return (1 << 0) | (1 << 2) | (1 << 4) | sdio_command_status(s);
+         case SDIO_RESP0:
+             return s->resp0;
+         case SDIO_RESP1:
+diff --git a/hw/arm/ipod_touch_spi.c b/hw/arm/ipod_touch_spi.c
+index 9ba66f3..f419d02 100644
+--- a/hw/arm/ipod_touch_spi.c
++++ b/hw/arm/ipod_touch_spi.c
+@@ -207,7 +207,13 @@ static uint64_t ipod_touch_spi_read(void *opaque, hwaddr addr, unsigned size)
+             buf = fifo8_pop_bufptr(&s->rx_fifo, word_size, &num);
+             memcpy(&r, buf, num);
+ 
+-            if (fifo8_is_empty(&s->rx_fifo)) {
++            /*
++             * On the S5L8900 bytes queued by the ISR go out when it
++             * acknowledges STATUS. Sent from here, their events would be
++             * latched before that write and cleared by it (Linux hangs).
++             */
++            if (fifo8_is_empty(&s->rx_fifo) &&
++                !(s->s5l8900 && !fifo8_is_empty(&s->tx_fifo))) {
+                 run = true;
+             }
+             break;
 diff --git a/hw/arm/ipod_touch_timer.c b/hw/arm/ipod_touch_timer.c
 index 9fc4c5f..5874680 100644
 --- a/hw/arm/ipod_touch_timer.c
