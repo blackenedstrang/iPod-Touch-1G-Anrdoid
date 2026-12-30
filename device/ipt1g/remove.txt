@@ -1,0 +1,15 @@
+# Emulator-only or useless on a device without modem, camera or GPS.
+app/Camera.apk
+app/CustomLocale.apk
+app/Development.apk
+app/NetSpeed.apk
+app/OpenWnn.apk
+app/PinyinIME.apk
+app/SdkSetup.apk
+app/SpeechRecorder.apk
+app/CarHome.apk
+app/CarHomeLauncher.apk
+bin/qemu-props
+bin/qemud
+etc/init.goldfish.sh
+lib/hw/sensors.goldfish.so

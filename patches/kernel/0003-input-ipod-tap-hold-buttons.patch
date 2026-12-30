@@ -1,0 +1,202 @@
+diff --git a/drivers/input/keyboard/iphone_gpio_keys.c b/drivers/input/keyboard/iphone_gpio_keys.c
+index 37847252..3642ec83 100644
+--- a/drivers/input/keyboard/iphone_gpio_keys.c
++++ b/drivers/input/keyboard/iphone_gpio_keys.c
+@@ -26,11 +26,34 @@
+ 
+ #include <asm/gpio.h>
+ 
++#ifdef CONFIG_IPODTOUCH_1G
++#include "iphone_key_gesture.h"
++
++#define GESTURE_HOLD_MS	600
++
++/* The iPod has no volume keys: a held button sends a second key code. */
++static unsigned int gpio_keys_held_code(unsigned int code)
++{
++	switch (code) {
++	case KEY_HOME:
++		return KEY_MENU;
++	case 158: /* BACK */
++		return KEY_POWER;
++	default:
++		return code;
++	}
++}
++#endif
++
+ struct gpio_button_data {
+ 	struct gpio_keys_button *button;
+ 	struct input_dev *input;
+ 	struct timer_list timer;
+ 	struct work_struct work;
++#ifdef CONFIG_IPODTOUCH_1G
++	struct key_gesture gesture;
++	struct delayed_work hold_work;
++#endif
+ };
+ 
+ struct gpio_keys_drvdata {
+@@ -38,6 +61,52 @@ struct gpio_keys_drvdata {
+ 	struct gpio_button_data data[0];
+ };
+ 
++#ifdef CONFIG_IPODTOUCH_1G
++/*
++ * Both work items run on the single shared workqueue thread of this UP
++ * kernel, so the gesture state needs no further locking.
++ */
++static void gpio_keys_emit(struct gpio_button_data *bdata, unsigned int ev)
++{
++	unsigned int code = bdata->button->code;
++
++	if (ev & KEY_GESTURE_TAP) {
++		input_event(bdata->input, EV_KEY, code, 1);
++		input_sync(bdata->input);
++		input_event(bdata->input, EV_KEY, code, 0);
++		input_sync(bdata->input);
++	}
++	if (ev & (KEY_GESTURE_HOLD_DOWN | KEY_GESTURE_HOLD_UP)) {
++		input_event(bdata->input, EV_KEY, gpio_keys_held_code(code),
++			    !!(ev & KEY_GESTURE_HOLD_DOWN));
++		input_sync(bdata->input);
++	}
++}
++
++static void gpio_keys_hold(struct work_struct *work)
++{
++	struct gpio_button_data *bdata =
++		container_of(work, struct gpio_button_data, hold_work.work);
++
++	gpio_keys_emit(bdata, key_gesture_timeout(&bdata->gesture));
++}
++
++static void gpio_keys_report_event(struct work_struct *work)
++{
++	struct gpio_button_data *bdata =
++		container_of(work, struct gpio_button_data, work);
++	struct gpio_keys_button *button = bdata->button;
++	int state = (gpio_get_value(button->gpio) ? 1 : 0) ^ button->active_low;
++	unsigned int ev = key_gesture_edge(&bdata->gesture, state);
++
++	if (ev & KEY_GESTURE_ARM)
++		schedule_delayed_work(&bdata->hold_work,
++				      msecs_to_jiffies(GESTURE_HOLD_MS));
++	if (ev & KEY_GESTURE_DISARM)
++		cancel_delayed_work(&bdata->hold_work);
++	gpio_keys_emit(bdata, ev);
++}
++#else
+ static void gpio_keys_report_event(struct work_struct *work)
+ {
+ 	struct gpio_button_data *bdata =
+@@ -50,6 +119,7 @@ static void gpio_keys_report_event(struct work_struct *work)
+ 	input_event(input, type, button->code, !!state);
+ 	input_sync(input);
+ }
++#endif
+ 
+ static void gpio_keys_timer(unsigned long _data)
+ {
+@@ -119,6 +189,9 @@ static int __devinit gpio_keys_probe(struct platform_device *pdev)
+ 		setup_timer(&bdata->timer,
+ 			    gpio_keys_timer, (unsigned long)bdata);
+ 		INIT_WORK(&bdata->work, gpio_keys_report_event);
++#ifdef CONFIG_IPODTOUCH_1G
++		INIT_DELAYED_WORK(&bdata->hold_work, gpio_keys_hold);
++#endif
+ 
+ 		error = gpio_request(button->gpio, button->desc ?: "gpio_keys");
+ 		if (error < 0) {
+@@ -162,6 +235,10 @@ static int __devinit gpio_keys_probe(struct platform_device *pdev)
+ 			wakeup = 1;
+ 
+ 		input_set_capability(input, type, button->code);
++#ifdef CONFIG_IPODTOUCH_1G
++		input_set_capability(input, EV_KEY,
++				     gpio_keys_held_code(button->code));
++#endif
+ 	}
+ 
+ 	error = input_register_device(input);
+@@ -181,6 +258,9 @@ static int __devinit gpio_keys_probe(struct platform_device *pdev)
+ 		if (pdata->buttons[i].debounce_interval)
+ 			del_timer_sync(&ddata->data[i].timer);
+ 		cancel_work_sync(&ddata->data[i].work);
++#ifdef CONFIG_IPODTOUCH_1G
++		cancel_delayed_work_sync(&ddata->data[i].hold_work);
++#endif
+ 		gpio_free(pdata->buttons[i].gpio);
+ 	}
+ 
+@@ -207,6 +287,9 @@ static int __devexit gpio_keys_remove(struct platform_device *pdev)
+ 		if (pdata->buttons[i].debounce_interval)
+ 			del_timer_sync(&ddata->data[i].timer);
+ 		cancel_work_sync(&ddata->data[i].work);
++#ifdef CONFIG_IPODTOUCH_1G
++		cancel_delayed_work_sync(&ddata->data[i].hold_work);
++#endif
+ 		gpio_free(pdata->buttons[i].gpio);
+ 	}
+ 
+diff --git a/drivers/input/keyboard/iphone_key_gesture.h b/drivers/input/keyboard/iphone_key_gesture.h
+new file mode 100644
+index 00000000..a16489cf
+--- /dev/null
++++ b/drivers/input/keyboard/iphone_key_gesture.h
+@@ -0,0 +1,55 @@
++/*
++ * Tap/hold recogniser for the two buttons of the iPod touch 1G.
++ *
++ * Pure state machine without kernel dependencies so it can be unit tested on
++ * a host. The caller owns the hold timer and the input device.
++ *
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 2 as
++ * published by the Free Software Foundation.
++ */
++#ifndef IPHONE_KEY_GESTURE_H
++#define IPHONE_KEY_GESTURE_H
++
++#define KEY_GESTURE_TAP		0x01	/* press + release the primary key */
++#define KEY_GESTURE_HOLD_DOWN	0x02	/* press the secondary key */
++#define KEY_GESTURE_HOLD_UP	0x04	/* release the secondary key */
++#define KEY_GESTURE_ARM		0x08	/* start the hold timer */
++#define KEY_GESTURE_DISARM	0x10	/* stop the hold timer */
++
++struct key_gesture {
++	enum { KEY_GESTURE_IDLE, KEY_GESTURE_PRESSED, KEY_GESTURE_HELD } state;
++};
++
++/* The debounced button level changed (or was sampled again). */
++static inline unsigned int key_gesture_edge(struct key_gesture *g, int down)
++{
++	if (down) {
++		if (g->state != KEY_GESTURE_IDLE)
++			return 0;
++		g->state = KEY_GESTURE_PRESSED;
++		return KEY_GESTURE_ARM;
++	}
++
++	switch (g->state) {
++	case KEY_GESTURE_PRESSED:
++		g->state = KEY_GESTURE_IDLE;
++		return KEY_GESTURE_DISARM | KEY_GESTURE_TAP;
++	case KEY_GESTURE_HELD:
++		g->state = KEY_GESTURE_IDLE;
++		return KEY_GESTURE_HOLD_UP;
++	default:
++		return 0;
++	}
++}
++
++/* The hold timer fired; a stale expiry after release is ignored. */
++static inline unsigned int key_gesture_timeout(struct key_gesture *g)
++{
++	if (g->state != KEY_GESTURE_PRESSED)
++		return 0;
++	g->state = KEY_GESTURE_HELD;
++	return KEY_GESTURE_HOLD_DOWN;
++}
++
++#endif

@@ -1,0 +1,50 @@
+diff --git a/scons/ARMEnvironment.SConscript b/scons/ARMEnvironment.SConscript
+index 904b65b..72395fc 100644
+--- a/scons/ARMEnvironment.SConscript
++++ b/scons/ARMEnvironment.SConscript
+@@ -15,8 +15,8 @@ def ARMEnvironment(*a, **kw):
+ 
+ 	env['PROGSUFFIX'] = ''
+ 
+-	if not env.has_key("CROSS"):
+-		if env['ENV'].has_key("CROSS"):
++	if "CROSS" not in env:
++		if "CROSS" in env['ENV']:
+ 			env['CROSS'] = env['ENV']['CROSS']
+ 		else:
+ 			env["CROSS"] = 'arm-elf-'
+diff --git a/scons/Git.SConscript b/scons/Git.SConscript
+index bc493ed..8f779cb 100644
+--- a/scons/Git.SConscript
++++ b/scons/Git.SConscript
+@@ -1,7 +1,7 @@
+ import subprocess
+ 
+ def GetGitCommit():
+-	p = subprocess.Popen('git log | head -n1 | cut -b8-14', shell=True, stdout=subprocess.PIPE)
++	p = subprocess.Popen('git log | head -n1 | cut -b8-14', shell=True, stdout=subprocess.PIPE, universal_newlines=True)
+ 	ret,smth = p.communicate()
+ 	return ret[:-1]
+ Export('GetGitCommit')
+diff --git a/scons/Module.SConscript b/scons/Module.SConscript
+index 5e07194..4448537 100644
+--- a/scons/Module.SConscript
++++ b/scons/Module.SConscript
+@@ -35,7 +35,7 @@ class Module:
+ 			env.Append(**a)
+ 
+ def FindModule(env, name):
+-	if env['MODULES'] != None and env['MODULES'].has_key(name):
++	if env['MODULES'] != None and name in env["MODULES"]:
+ 		return env['MODULES'][name]
+ 
+ 	return None
+@@ -58,7 +58,7 @@ env.AddMethod(CreateModule, "CreateModule")
+ def AddModule(env, name):
+ 	mod = env.FindModule(name)
+ 	if mod is None:
+-		print "No such module %s." % name
++		print("No such module %s." % name)
+ 		return None
+ 
+ 	mod.Add(env)

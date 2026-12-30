@@ -1,0 +1,23 @@
+#!/bin/bash
+# Build everything into out/. Run scripts/fetch.sh first.
+# TOUCH_FW=path/to/zephyr2.bin adds your iPod's own touch firmware.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+top=$PWD
+mkdir -p out/kernel
+
+python3 tools/merge_config.py work/kernel work/kernel/arch/arm/configs/iphone3g_defconfig \
+	kernel/ipodtouch1g.fragment out/kernel/.config
+kmake() { make -C work/kernel O="$top/out/kernel" ARCH=arm CROSS_COMPILE="$top/work/toolchain/bin/arm-eabi-" "$@"; }
+set +o pipefail # "yes" ends with SIGPIPE
+yes "" | kmake oldconfig >/dev/null
+set -o pipefail
+python3 tools/merge_config.py --check out/kernel/.config kernel/ipodtouch1g.fragment
+kmake -j"$(nproc)" zImage
+cp out/kernel/arch/arm/boot/zImage out/zImage
+
+python3 tools/build_android.py work/sdk.zip out \
+	--wifi-firmware work/idroid-vendor/common/libertas ${TOUCH_FW:+--touch-firmware "$TOUCH_FW"}
+
+CROSS="$top/work/toolchain/bin/arm-eabi-" scons -C work/openiboot iPodTouch1G
+cp work/openiboot/ipt_1g_openiboot.* out/

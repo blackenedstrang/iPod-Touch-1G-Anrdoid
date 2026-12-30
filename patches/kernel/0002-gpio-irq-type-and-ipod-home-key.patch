@@ -1,0 +1,46 @@
+diff --git a/arch/arm/mach-apple_iphone/gpio.c b/arch/arm/mach-apple_iphone/gpio.c
+index 4ad2217a..bf49e306 100644
+--- a/arch/arm/mach-apple_iphone/gpio.c
++++ b/arch/arm/mach-apple_iphone/gpio.c
+@@ -5,6 +5,7 @@
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <linux/gpio_keys.h>
++#include <linux/input.h>
+ #include <linux/switch.h>
+ #include <linux/platform_device.h>
+ 
+@@ -48,8 +49,13 @@ static struct irq_chip iphone_gpio_irq_chip = {
+ static struct gpio_keys_button iphone_gpio_keys_table[] = {
+ 	{
+ 		.gpio = GPIO_BUTTONS_HOME,
++#ifdef CONFIG_IPODTOUCH_1G
++		.code = KEY_HOME,	/* held: KEY_MENU, see iphone_gpio_keys.c */
++		.desc = "HOME",
++#else
+ 		.code = 229,
+ 		.desc = "MENU",
++#endif
+ 		.active_low = 0,
+ 		.wakeup = 0,
+ 		.debounce_interval = 20,
+@@ -247,8 +253,8 @@ static int iphone_gpio_interrupt_set_type(unsigned int irq, unsigned int flags)
+ 	int group = interrupt >> 5;
+ 	int index = interrupt & 0x1f;
+ 	int mask = ~(1 << index);
+-	int level;
+-	int type;
++	int level = 0;
++	int type = 0;
+ 
+ 	if((flags & IRQ_TYPE_EDGE_FALLING) || (flags & IRQ_TYPE_EDGE_RISING))
+ 	{
+@@ -256,7 +262,7 @@ static int iphone_gpio_interrupt_set_type(unsigned int irq, unsigned int flags)
+ 		set_irq_handler(irq, handle_edge_irq);
+ 	}
+ 
+-	if((flags & IRQ_TYPE_LEVEL_HIGH) || (flags & IRQ_TYPE_LEVEL_HIGH))
++	if((flags & IRQ_TYPE_LEVEL_LOW) || (flags & IRQ_TYPE_LEVEL_HIGH))
+ 	{
+ 		type = 1;
+ 		set_irq_handler(irq, handle_level_irq);

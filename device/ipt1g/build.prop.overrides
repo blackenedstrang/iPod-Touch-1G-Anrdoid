@@ -1,0 +1,15 @@
+ro.product.model=iPod touch 1G
+ro.product.brand=apple
+ro.product.name=ipt1g
+ro.product.device=ipt1g
+ro.product.board=ipt1g
+ro.product.manufacturer=Apple
+ro.product.locale.language=en
+ro.product.locale.region=US
+ro.sf.lcd_density=160
+ro.radio.noril=yes
+ro.kernel.android.checkjni=0
+ro.setupwizard.mode=DISABLED
+dalvik.vm.heapsize=16m
+dalvik.vm.dexopt-flags=v=n,o=v
+wifi.interface=wlan0

@@ -1,0 +1,7 @@
+# iPod touch 1G (N45AP). Selected by androidboot.hardware=ipt1g; init runs these
+# actions after the matching ones in init.rc.
+
+on boot
+    setprop wifi.interface wlan0
+    chown system system /sys/class/backlight/iphone-bl/brightness
+    chown system system /sys/class/backlight/pcf50633-bl/brightness

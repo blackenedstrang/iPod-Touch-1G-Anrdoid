@@ -1,0 +1,17 @@
+diff --git a/arch/arm/mach-apple_iphone/include/mach/pmu.h b/arch/arm/mach-apple_iphone/include/mach/pmu.h
+index c19861b6..eeed2572 100644
+--- a/arch/arm/mach-apple_iphone/include/mach/pmu.h
++++ b/arch/arm/mach-apple_iphone/include/mach/pmu.h
+@@ -33,10 +33,10 @@
+ 
+ #ifdef CONFIG_IPODTOUCH_1G
+ #define PMU_GPIO_CHARGER_IDENTIFY_DN PMU_GPIO_CHARGER_IDENTIFY_DN_IPOD
+-#define PMU_GPIO_CHARGER_IDENTIFY_DP PMU_GPIO_CHARGER_IDENTIFY_DN_IPOD
++#define PMU_GPIO_CHARGER_IDENTIFY_DP PMU_GPIO_CHARGER_IDENTIFY_DP_IPOD
+ #else
+ #define PMU_GPIO_CHARGER_IDENTIFY_DN PMU_GPIO_CHARGER_IDENTIFY_DN_IPHONE
+-#define PMU_GPIO_CHARGER_IDENTIFY_DP PMU_GPIO_CHARGER_IDENTIFY_DN_IPHONE
++#define PMU_GPIO_CHARGER_IDENTIFY_DP PMU_GPIO_CHARGER_IDENTIFY_DP_IPHONE
+ #endif
+ 
+ #define PMU_GPIO_CHARGER_USB_SUSPEND 0x1704
