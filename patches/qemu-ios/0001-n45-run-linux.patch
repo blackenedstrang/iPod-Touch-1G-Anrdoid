@@ -1,0 +1,275 @@
+iPod touch 1G: run Linux without iBoot
+
+- SDRAM also answers at address 0, where openiBoot and Linux use it.
+- VIC: only signal an interrupt of higher priority than the one in
+  service. Linux enables interrupts inside handlers and otherwise took
+  the same interrupt forever.
+- Timer 4: status bit in IRQSTAT, and the 12 MHz counter rate Linux sets.
+- FMC: ready bit in FMCSTAT, and the chip's own program (80h/10h) and
+  erase (60h/D0h) commands, which Linux issues without the ADM.
+- LCD: RGB565 windows.
+
+diff --git a/hw/arm/ipod_touch_1g.c b/hw/arm/ipod_touch_1g.c
+index b08637a..4dae0f3 100644
+--- a/hw/arm/ipod_touch_1g.c
++++ b/hw/arm/ipod_touch_1g.c
+@@ -919,11 +919,14 @@ static void n45_machine_init(MachineState *machine)
+      * alias ("no signature or no production format"). The AES block's
+      * addr-offset is the same decode, seen from that master.
+      */
+-    MemoryRegion *alias = g_new(MemoryRegion, 2);
++    MemoryRegion *alias = g_new(MemoryRegion, 3);
+     memory_region_init_alias(&alias[0], NULL, "ram-uncached", ram, 0, N45_RAM_SIZE);
+     memory_region_add_subregion(sysmem, N45_RAM_BASE + 0x80000000u, &alias[0]);
+     memory_region_init_alias(&alias[1], NULL, "iboot-uncached", iboot_ram, 0, N45_IBOOT_SIZE);
+     memory_region_add_subregion(sysmem, N45_IBOOT_BASE + 0x80000000u, &alias[1]);
++    /* DRAM is also decoded at 0, where Linux and openiBoot run it. */
++    memory_region_init_alias(&alias[2], NULL, "ram-low", ram, 0, N45_RAM_SIZE);
++    memory_region_add_subregion(sysmem, 0, &alias[2]);
+     allocate_ram(sysmem, "llb-stubs", N45_LLB_BASE, 0x1000);
+     allocate_ram(sysmem, "edgeic", N45_EDGEIC_BASE, 0x1000);
+     /* Register windows the 1.x kernel touches but nothing models yet (debt). */
+diff --git a/hw/arm/ipod_touch_lcd.c b/hw/arm/ipod_touch_lcd.c
+index 7bd39b3..51073ac 100644
+--- a/hw/arm/ipod_touch_lcd.c
++++ b/hw/arm/ipod_touch_lcd.c
+@@ -449,6 +449,10 @@ static void ipod_touch_lcd_write(void *opaque, hwaddr addr, uint64_t val, unsign
+             lcd_write_irq(s, addr, val);
+             break;
+         case 0x20:
++            if (val != s->w1_display_depth_info) {
++                s->fbsection_base = 0;      /* the line length may differ */
++                s->invalidate = 1;
++            }
+             s->w1_display_depth_info = val;
+             break;
+         case 0x24:
+@@ -518,6 +522,24 @@ static void draw_line32_32(void *opaque, uint8_t *d, const uint8_t *s, int width
+     } while (-- width != 0);
+ }
+ 
++/* S5L8900 window format, depth bits 10:8: 3 is RGB565 (openiBoot, Linux), 7 is 32 bpp (iBoot, iPhone OS). */
++static bool lcd_is_rgb565(const IPodTouchLCDState *s)
++{
++    return s->s5l8900 && ((s->w1_display_depth_info >> 8) & 7) == 3;
++}
++
++static void draw_line16_32(void *opaque, uint8_t *d, const uint8_t *s, int width, int deststep)
++{
++    uint32_t *dp = (uint32_t *)d;
++
++    for (; width > 0; width--, s += 2) {
++        unsigned v = lduw_le_p(s), r = v >> 11, g = (v >> 5) & 63, b = v & 31;
++
++        *dp++ = rgb_to_pixel32(lcd_bright_lut[0][r << 3 | r >> 2], lcd_bright_lut[1][g << 2 | g >> 4],
++                               lcd_bright_lut[2][b << 3 | b >> 2]);
++    }
++}
++
+ /* 7E18 AppleM2CLCD c05e3640..c05e3efc: RGB enables 4[4:5],
+  * video enable 4[3], limited range 4[8], plane geometry and Q10 matrix.
+  * ponytail: progressive NV12 and BGRA only; other formats/transforms still
+@@ -828,14 +850,14 @@ static void lcd_refresh(void *opaque)
+     int bri = lcd_brightness;
+ 
+     dest_width = 4;
+-    draw_line = draw_line32_32;
++    draw_line = lcd_is_rgb565(lcd) ? draw_line16_32 : draw_line32_32;
+ 
+     /* Resolution */
+     first = last = 0;
+     width = lcd->pw;
+     height = lcd->ph;
+ 
+-    src_width =  4 * width;
++    src_width = (lcd_is_rgb565(lcd) ? 2 : 4) * width;
+     linesize = surface_stride(surface);
+ 
+     /*
+diff --git a/hw/arm/ipod_touch_timer.c b/hw/arm/ipod_touch_timer.c
+index 9fc4c5f..5874680 100644
+--- a/hw/arm/ipod_touch_timer.c
++++ b/hw/arm/ipod_touch_timer.c
+@@ -48,6 +48,7 @@ static void s5l8900_st_tick(void *opaque)
+             TRACE_PRINTF(trace_ipod_touch_timer_log, "[TIMER] fire at %" PRId64 " ns (planned %" PRIu64 ")\n",
+                     qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), s->next_planned_tick + s->base_time);
+         }
++        s->irqstat |= 1 << 16;   /* timer 4 expired: Linux dispatches on it, xnu does not look */
+         qemu_irq_raise(s->irq);
+ 
+         /*
+@@ -141,6 +142,7 @@ static void s5l8900_timer1_write(void *opaque, hwaddr addr, uint64_t value, unsi
+     /* The interrupt-latch register moved between SoCs ("irqlatch" property:
+      * 0xF8 on the S5L8900, 0x118 on the S5L8720). */
+     if (addr == s->irqlatch) {
++        s->irqstat &= ~value;
+         qemu_irq_lower(s->irq);
+         return;
+     }
+@@ -150,6 +152,10 @@ static void s5l8900_timer1_write(void *opaque, hwaddr addr, uint64_t value, unsi
+         case TIMER_IRQSTAT:
+             s->irqstat = value;
+             return;
++        case 0x88:
++            /* openiBoot and Linux select 0x18010 and count at 12 MHz */
++            s->full_rate = value == 0x18010;
++            break;
+         case TIMER_4 + TIMER_CONFIG:
+             if (s->first_config_hook) {
+                 s->first_config_hook(s->first_config_opaque);
+@@ -247,7 +253,7 @@ static uint64_t s5l8900_timer1_read(void *opaque, hwaddr addr, unsigned size)
+ 
+             /* SYSCLK / 2 = 6 MHz. NOT the rate freq_out counts the timer-4
+              * deadline down at; see the note above s5l8900_st_update(). */
+-            elapsed_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 2;
++            elapsed_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / (s->full_rate ? 1 : 2);
+             ticks = clock_ns_to_ticks(s->sysclk, elapsed_ns);
+             //printf("TICKS: %lld\n", ticks);
+             s->ticks_high = (ticks >> 32);
+@@ -319,6 +325,7 @@ static void ipod_touch_timer_reset(DeviceState *dev)
+     s->bcount2 = 0;
+     s->prescaler = 0;
+     s->irqstat = 0;
++    s->full_rate = false;
+     s->bcreload = 0;
+     s->tick_interval = 0;
+     s->last_tick = 0;
+diff --git a/hw/arm/s5l8900_fmc.c b/hw/arm/s5l8900_fmc.c
+index 44ef440..58ee5dc 100644
+--- a/hw/arm/s5l8900_fmc.c
++++ b/hw/arm/s5l8900_fmc.c
+@@ -299,6 +299,35 @@ static uint32_t fmc_fifo_pop(S5L8900FMCState *s)
+     return read_val;
+ }
+ 
++/* The chip's own program and erase commands, given without the ADM. */
++static void fmc_raw_command(S5L8900FMCState *s, uint32_t cmd)
++{
++    int bank = fmc_active_bank(s);
++
++    switch (cmd) {
++    case 0x80:
++        s->raw_program = true;
++        s->raw_pos = 0;
++        memset(s->raw_page, 0xFF, sizeof(s->raw_page));
++        break;
++    case 0x10:
++        if (s->raw_program && bank >= 0) {
++            fmc_program_page(s, bank, (s->fmaddr1 << 16) | (s->fmaddr0 >> 16), s->raw_page,
++                             s->raw_page + FMC_BYTES_PER_PAGE);
++        }
++        s->raw_program = false;
++        break;
++    case 0xD0:
++        if (bank >= 0) {
++            s5l8900_fmc_erase_block(s, bank, s->fmaddr0 / FMC_PAGES_PER_BLOCK);
++        }
++        break;
++    case 0xFF:
++        s->raw_program = false;
++        break;
++    }
++}
++
+ static uint64_t s5l8900_fmc_read(void *opaque, hwaddr addr, unsigned size)
+ {
+     S5L8900FMCState *s = opaque;
+@@ -310,7 +339,7 @@ static uint64_t s5l8900_fmc_read(void *opaque, hwaddr addr, unsigned size)
+         return fmc_fifo_pop(s);
+     case FMC_FMCSTAT:
+         /* Everything ready, all eight banks present. */
+-        return 0x1FFE;
++        return 0x1FFF;
+     case FMC_RSCTRL:
+         return s->rsctrl;
+     default:
+@@ -340,6 +369,7 @@ static void s5l8900_fmc_write(void *opaque, hwaddr addr, uint64_t val, unsigned
+         break;
+     case FMC_CMD:
+         s->cmd = val;
++        fmc_raw_command(s, val);
+         if (trace_event_get_state_backends(TRACE_S5L8900_FMC_LOG) && val != FMC_CMD_READ && val != FMC_CMD_READSTATUS && val != 0) {
+             TRACE_PRINTF(trace_s5l8900_fmc_log, "[fmc] cmd 0x%02x ctrl0 0x%x ctrl1 0x%x addr0 0x%x addr1 0x%x anum %u\n", (unsigned)val,
+                     s->fmctrl0, s->fmctrl1, s->fmaddr0, s->fmaddr1, s->fmanum);
+@@ -350,6 +380,13 @@ static void s5l8900_fmc_write(void *opaque, hwaddr addr, uint64_t val, unsigned
+         s->fmdnum = val;
+         break;
+     case FMC_FMFIFO:
++        if (s->raw_program) {
++            if (s->raw_pos + 4 <= sizeof(s->raw_page)) {
++                stl_le_p(s->raw_page + s->raw_pos, val);
++                s->raw_pos += 4;
++            }
++            return;
++        }
+         /*
+          * A program streams through the FIFO as the ADMFMC driver's DMA list
+          * lays it out (_fmcPerformPartialIO): each page's 2048 data bytes,
+diff --git a/hw/intc/pl192.c b/hw/intc/pl192.c
+index 08d310b..eb1912b 100644
+--- a/hw/intc/pl192.c
++++ b/hw/intc/pl192.c
+@@ -121,22 +121,19 @@ static void pl192_update(PL192State *s)
+         } else {
+             s->address = s->daisy_vectaddr;
+         }
+-        if (s->current_highest != s->current) {
+-            if (s->current_highest < PL192_INT_SOURCES) {
+-                if (s->vect_priority[s->current_highest] >= s->priority) {
+-                    return ;
+-                }
+-            }
+-            if (s->current_highest == PL192_DAISY_IRQ) {
+-                if (s->daisy_priority >= s->priority) {
+-                    return ;
+-                }
+-            }
+-            if (s->current_highest <= PL192_DAISY_IRQ) {
+-                pl192_raise(s, 0);
+-            } else {
+-                pl192_lower(s, 0);
+-            }
++        /* Only an interrupt of higher priority than the one in service is
++         * signalled: the line drops on acknowledge and a guest that then
++         * enables interrupts (Linux) does not take the same one again. */
++        uint32_t prio = PL192_PRIO_LEVELS;
++        if (s->current_highest < PL192_INT_SOURCES) {
++            prio = s->vect_priority[s->current_highest];
++        } else if (s->current_highest == PL192_DAISY_IRQ) {
++            prio = s->daisy_priority;
++        }
++        if (prio < s->priority) {
++            pl192_raise(s, 0);
++        } else {
++            pl192_lower(s, 0);
+         }
+     } else {
+         s->current_highest = PL192_NO_IRQ;
+diff --git a/include/hw/arm/ipod_touch_timer.h b/include/hw/arm/ipod_touch_timer.h
+index b1712ea..b806906 100644
+--- a/include/hw/arm/ipod_touch_timer.h
++++ b/include/hw/arm/ipod_touch_timer.h
+@@ -63,6 +63,7 @@ typedef struct IPodTouchTimerState
+     uint32_t    bcount2;
+     uint32_t    prescaler;
+     uint32_t    irqstat;
++    bool        full_rate;   /* tick counter at SYSCLK, not SYSCLK/2 */
+     QEMUTimer *st_timer;
+     Clock *sysclk;
+     uint32_t bcreload;
+diff --git a/include/hw/arm/s5l8900_fmc.h b/include/hw/arm/s5l8900_fmc.h
+index 1ccbc0c..a7c7263 100644
+--- a/include/hw/arm/s5l8900_fmc.h
++++ b/include/hw/arm/s5l8900_fmc.h
+@@ -78,6 +78,11 @@ typedef struct S5L8900FMCState {
+     uint32_t prog_pad;           /* pad bytes still to swallow after a page */
+     uint8_t prog_spares[FMC_MAX_LIST][FMC_META_BYTES];
+ 
++    /* A raw program (commands 80h/10h), as Linux and openiBoot issue it: data then spare through the FIFO. */
++    bool raw_program;
++    uint32_t raw_pos;
++    uint8_t raw_page[FMC_BYTES_PER_PAGE + FMC_BYTES_PER_SPARE];
++
+     char *nand_path;      /* "nand" property: base directory */
+     char *nand_overlay;   /* "nand-overlay" property: writable directory, or NULL */
+     uint32_t banks;       /* "banks": chip enables with a chip (ID reads), default all 8 */

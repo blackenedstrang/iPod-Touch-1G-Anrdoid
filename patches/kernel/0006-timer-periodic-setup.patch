@@ -1,0 +1,19 @@
+clockevents: set up the event timer in periodic mode
+
+Without high-resolution timers the kernel only switched the timer on and
+used whatever openiBoot had programmed. Booted any other way it hung in
+calibrate_delay(). Program the same 100 Hz period here.
+
+diff --git a/arch/arm/mach-apple_iphone/timer.c b/arch/arm/mach-apple_iphone/timer.c
+index 12977f00..5171213b 100644
+--- a/arch/arm/mach-apple_iphone/timer.c
++++ b/arch/arm/mach-apple_iphone/timer.c
+@@ -329,6 +329,8 @@ static void iphone_timer_set_mode(enum clock_event_mode mode,
+ 	switch (mode) {
+ 	case CLOCK_EVT_MODE_RESUME:
+ 	case CLOCK_EVT_MODE_PERIODIC:
++		/* same setup as openiBoot's 100 Hz event timer */
++		timer_init(EventTimer, TicksPerSec / HZ, 0, 0, 0, 0, 0, 0, 0, 1);
+ 		timer_on_off(EventTimer, 1);
+ 		break;
+ 	case CLOCK_EVT_MODE_ONESHOT:

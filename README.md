@@ -3,8 +3,10 @@
 A port of Android 2.2 to the first iPod touch (iPod1,1 / N45AP), built from the
 iDroid project's kernel and bootloader and Google's stock ARMv5 system image.
 
-**Status: does not boot yet.** The kernel, the bootloader and the Android images
-all build from a clean fetch. Nothing has run on an emulator or an iPod yet. Details: [docs/plan.md](docs/plan.md).
+**Status: boots to the Android home screen in an emulated iPod touch 1G.** It has
+not run on a real iPod yet. Details: [docs/plan.md](docs/plan.md).
+
+![Android 2.2 home screen on the emulated iPod](docs/images/emulator-home.png)
 
 - [spec.md](spec.md): goal, decisions, requirements, acceptance
 - [docs/hardware.md](docs/hardware.md): device and driver map
@@ -22,8 +24,18 @@ the libpng, zlib and OpenSSL headers.
 Android images only: `python3 tools/build_android.py work/sdk.zip out`.
 Tests: `python3 -m unittest discover -s tests`.
 
+## Run in the emulator
+
+    scripts/build_qemu.sh                   # samhenrigold/qemu-ios with our patch
+    scripts/emulate.sh -display gtk         # add any QEMU options
+
+The emulator also needs ninja, pkg-config and the glib and pixman headers. No
+Apple code is used: a small shim enters the kernel in place of iBoot, and
+`tools/make_nand.py` writes the flash contents. The first start takes about 10
+seconds longer. To discard changes made by Android, delete `work/emu/overlay`.
+
 ## Licences
 
-This repository is MIT, except `patches/kernel` (GPL-2.0) and
-`patches/openiboot` (GPL-3.0), which modify works under those licences. No Apple
+This repository is MIT, except `patches/kernel` (GPL-2.0),
+`patches/openiboot` (GPL-3.0) and `patches/qemu-ios` (GPL-2.0), which modify works under those licences. No Apple
 or Google binaries are included.
