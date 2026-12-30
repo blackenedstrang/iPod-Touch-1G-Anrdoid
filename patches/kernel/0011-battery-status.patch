@@ -1,0 +1,47 @@
+iphone: battery reads as discharging when unplugged, first reading sooner, less logging
+
+diff --git a/arch/arm/mach-apple_iphone/pcf50633.c b/arch/arm/mach-apple_iphone/pcf50633.c
+index 1c863021..63c13d8e 100644
+--- a/arch/arm/mach-apple_iphone/pcf50633.c
++++ b/arch/arm/mach-apple_iphone/pcf50633.c
+@@ -54,7 +54,7 @@ static void iphone_battery_update_status(struct pcf50633 *pcf, void *unused, int
+ 	if(level > 100)
+ 		level = 100;
+ 	
+-	dev_info(pcf50633->dev, "V:%d, L:%d\n", voltage, level);
++	dev_dbg(pcf50633->dev, "V:%d, L:%d\n", voltage, level);
+ 
+ 	iphone_battery_info.voltage = voltage;
+ 	iphone_battery_info.level = level;
+@@ -67,12 +67,10 @@ static void iphone_battery_update_status(struct pcf50633 *pcf, void *unused, int
+ 
+ static void iphone_battery_work(struct work_struct* work)
+ {
+-	const int interval = msecs_to_jiffies(60 * 1000);
+-
+ 	if(platform_get_drvdata(pcf50633->adc_pdev) == NULL || pcf50633_adc_async_read(pcf50633, PCF50633_ADCC1_MUX_BATSNS_RES, PCF50633_ADCC1_AVERAGE_16, &iphone_battery_update_status, (void*)1) < 0)
+ 	{
+ 		dev_err(pcf50633->dev, "failed to get battery level\n");
+-		schedule_delayed_work(&iphone_battery_info.monitor_work, interval);
++		schedule_delayed_work(&iphone_battery_info.monitor_work, 5 * HZ);
+ 	}
+ }
+ 
+@@ -91,7 +89,7 @@ static int iphone_battery_get_property(struct power_supply *psy,
+ 	else
+ 		dev_err(pcf50633->dev, "failed to contact mbc for charging state.\n");
+ 
+-	dev_info(pcf50633->dev, "status: %d, charging: %d.\n", status, charging);
++	dev_dbg(pcf50633->dev, "status: %d, charging: %d.\n", status, charging);
+ 
+ 	switch (psp) {
+ 		case POWER_SUPPLY_PROP_STATUS:
+@@ -104,7 +102,7 @@ static int iphone_battery_get_property(struct power_supply *psy,
+ 			}
+ 			else
+ 			{
+-			    val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
++			    val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
+ 			}
+ 			break;
+ 		case POWER_SUPPLY_PROP_HEALTH:

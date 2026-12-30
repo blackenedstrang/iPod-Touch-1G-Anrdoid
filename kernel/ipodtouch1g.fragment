@@ -1,0 +1,61 @@
+# iPod touch 1G (N45AP) options, applied on top of iphone3g_defconfig by
+# tools/merge_config.py and completed by "make oldconfig".
+
+# Board
+# CONFIG_IPHONE_3G is not set
+CONFIG_IPODTOUCH_1G=y
+# CONFIG_IPHONE_3G_VIBRATOR is not set
+
+# PMU (PCF50633 on i2c1): battery, charger, clock, backlight
+CONFIG_MFD_PCF50633=y
+CONFIG_PCF50633_ADC=y
+CONFIG_CHARGER_PCF50633=y
+CONFIG_REGULATOR=y
+CONFIG_REGULATOR_PCF50633=y
+CONFIG_RTC_DRV_PCF50633=y
+# Time is clock + offset register, as in iOS and openiBoot; without this the driver does not compile
+CONFIG_RTC_DRV_PCF50633_OFFSET=y
+CONFIG_BACKLIGHT_PCF50633=y
+
+# Accelerometer (i2c0)
+CONFIG_HWMON=y
+CONFIG_SENSORS_LIS331DL=y
+
+# Input: tap/hold buttons (patch 0003) and the Zephyr2 digitizer
+CONFIG_KEYBOARD_GPIO_IPHONE=y
+# CONFIG_KEYBOARD_GPIO is not set
+CONFIG_TOUCHSCREEN_APPLE_ZEPHYR2=y
+
+# Android data lives in ext3 images, looped from the HFS+ media partition
+CONFIG_IPHONE_BLK=y
+CONFIG_HFSPLUS_FS=y
+CONFIG_BLK_DEV_LOOP=y
+CONFIG_EXT2_FS=y
+CONFIG_EXT3_FS=y
+# CONFIG_EXT3_FS_XATTR is not set
+CONFIG_MSDOS_PARTITION=y
+
+# USB: adb
+CONFIG_USB_ANDROID=y
+CONFIG_USB_ANDROID_ADB=y
+
+# Wi-Fi: Marvell 88W8686 on SDIO
+CONFIG_LIBERTAS=y
+CONFIG_LIBERTAS_SDIO=y
+CONFIG_SDIO_IPHONE=y
+# Android loads and unloads native/wlan to turn Wi-Fi on and off
+CONFIG_MODULES=y
+CONFIG_MODULE_UNLOAD=y
+
+# Audio: only the WM8758 machine driver is needed
+CONFIG_SND_APPLE_IPHONE=y
+# CONFIG_SND_SOC_ALL_CODECS is not set
+
+# 128MB of RAM: drop hardware this device cannot have, and cgroup debugging
+# CONFIG_CGROUP_DEBUG is not set
+# CONFIG_BLK_DEV_NBD is not set
+# CONFIG_SMC91X is not set
+# CONFIG_ENC28J60 is not set
+# CONFIG_KS8851 is not set
+# CONFIG_KEYBOARD_ATKBD is not set
+# CONFIG_YAFFS_FS is not set

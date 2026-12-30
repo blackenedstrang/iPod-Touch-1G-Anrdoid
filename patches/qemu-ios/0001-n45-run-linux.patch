@@ -1,0 +1,868 @@
+iPod touch 1G: run Linux without iBoot
+
+- SDRAM also answers at address 0, where openiBoot and Linux use it.
+- VIC: only signal an interrupt of higher priority than the one in
+  service. Linux enables interrupts inside handlers and otherwise took
+  the same interrupt forever.
+- Timer 4: status bit in IRQSTAT, and the 12 MHz counter rate Linux sets.
+- FMC: ready bit in FMCSTAT, and the chip's own program (80h/10h) and
+  erase (60h/D0h) commands, which Linux issues without the ADM.
+- LCD: RGB565 windows, in window 2 as well (openiBoot).
+- USB: global NAK status bits in DCTL, which openiBoot polls.
+- SDIO: command status in DSTA, IRQMASK, level-triggered card interrupt.
+- SPI: bytes queued by the interrupt handler go out at its acknowledge,
+  so the events they cause are not cleared by it.
+- Wi-Fi: the access point does WPA2-PSK when IT_WIFI_PSK is set.
+- Sound: the codec's I2S port reaches the host audio driver.
+- Touch: a contact strength above the threshold Linux applies.
+
+diff --git a/hw/arm/ipod_touch_1g.c b/hw/arm/ipod_touch_1g.c
+index b08637a..0edd3a8 100644
+--- a/hw/arm/ipod_touch_1g.c
++++ b/hw/arm/ipod_touch_1g.c
+@@ -87,7 +87,7 @@ static const S5L8900Board n45_board = {
+     .pmu_i2c = 1,
+     .als = "isl29003dl", .als_addr = 0x44, .als_irq = 0x4c,   /* "als,isl29003", interrupts <0x4c 1> */
+     /* i2s1: dma-parent dmac1, TX config 0x884 (peripheral 2), interrupts <0xaa> */
+-    .codec_i2s = { N45_IIS1_BASE, 1, N45_I2S1_DMA_REQ_ID, 0xaa, .host_output = false },
++    .codec_i2s = { N45_IIS1_BASE, 1, N45_I2S1_DMA_REQ_ID, 0xaa, .host_output = true },
+     .i2s_ram_bases = { N45_IIS0_BASE, N45_IIS2_BASE },
+     .piezo = true,
+     .touch = "multitouch", .touch_atn_irq = 0x9b, .touch_cs_gpio = -1,
+@@ -919,11 +919,14 @@ static void n45_machine_init(MachineState *machine)
+      * alias ("no signature or no production format"). The AES block's
+      * addr-offset is the same decode, seen from that master.
+      */
+-    MemoryRegion *alias = g_new(MemoryRegion, 2);
++    MemoryRegion *alias = g_new(MemoryRegion, 3);
+     memory_region_init_alias(&alias[0], NULL, "ram-uncached", ram, 0, N45_RAM_SIZE);
+     memory_region_add_subregion(sysmem, N45_RAM_BASE + 0x80000000u, &alias[0]);
+     memory_region_init_alias(&alias[1], NULL, "iboot-uncached", iboot_ram, 0, N45_IBOOT_SIZE);
+     memory_region_add_subregion(sysmem, N45_IBOOT_BASE + 0x80000000u, &alias[1]);
++    /* DRAM is also decoded at 0, where Linux and openiBoot run it. */
++    memory_region_init_alias(&alias[2], NULL, "ram-low", ram, 0, N45_RAM_SIZE);
++    memory_region_add_subregion(sysmem, 0, &alias[2]);
+     allocate_ram(sysmem, "llb-stubs", N45_LLB_BASE, 0x1000);
+     allocate_ram(sysmem, "edgeic", N45_EDGEIC_BASE, 0x1000);
+     /* Register windows the 1.x kernel touches but nothing models yet (debt). */
+diff --git a/hw/arm/ipod_touch_lcd.c b/hw/arm/ipod_touch_lcd.c
+index 7bd39b3..05fa06e 100644
+--- a/hw/arm/ipod_touch_lcd.c
++++ b/hw/arm/ipod_touch_lcd.c
+@@ -449,6 +449,10 @@ static void ipod_touch_lcd_write(void *opaque, hwaddr addr, uint64_t val, unsign
+             lcd_write_irq(s, addr, val);
+             break;
+         case 0x20:
++            if (val != s->w1_display_depth_info) {
++                s->fbsection_base = 0;      /* the line length may differ */
++                s->invalidate = 1;
++            }
+             s->w1_display_depth_info = val;
+             break;
+         case 0x24:
+@@ -518,6 +522,27 @@ static void draw_line32_32(void *opaque, uint8_t *d, const uint8_t *s, int width
+     } while (-- width != 0);
+ }
+ 
++/* S5L8900 window format, depth bits 10:8: 3 is RGB565 (openiBoot, Linux), 7 is 32 bpp (iBoot, iPhone OS). */
++static bool lcd_is_rgb565(const IPodTouchLCDState *s)
++{
++    /* the window lcd_scanout_base() shows: openiBoot draws in window 2 */
++    uint32_t sfn = s->w1_framebuffer_base ? s->w1_display_depth_info : s->plane_regs[0x74 / 4];
++
++    return s->s5l8900 && ((sfn >> 8) & 7) == 3;
++}
++
++static void draw_line16_32(void *opaque, uint8_t *d, const uint8_t *s, int width, int deststep)
++{
++    uint32_t *dp = (uint32_t *)d;
++
++    for (; width > 0; width--, s += 2) {
++        unsigned v = lduw_le_p(s), r = v >> 11, g = (v >> 5) & 63, b = v & 31;
++
++        *dp++ = rgb_to_pixel32(lcd_bright_lut[0][r << 3 | r >> 2], lcd_bright_lut[1][g << 2 | g >> 4],
++                               lcd_bright_lut[2][b << 3 | b >> 2]);
++    }
++}
++
+ /* 7E18 AppleM2CLCD c05e3640..c05e3efc: RGB enables 4[4:5],
+  * video enable 4[3], limited range 4[8], plane geometry and Q10 matrix.
+  * ponytail: progressive NV12 and BGRA only; other formats/transforms still
+@@ -828,14 +853,14 @@ static void lcd_refresh(void *opaque)
+     int bri = lcd_brightness;
+ 
+     dest_width = 4;
+-    draw_line = draw_line32_32;
++    draw_line = lcd_is_rgb565(lcd) ? draw_line16_32 : draw_line32_32;
+ 
+     /* Resolution */
+     first = last = 0;
+     width = lcd->pw;
+     height = lcd->ph;
+ 
+-    src_width =  4 * width;
++    src_width = (lcd_is_rgb565(lcd) ? 2 : 4) * width;
+     linesize = surface_stride(surface);
+ 
+     /*
+diff --git a/hw/arm/ipod_touch_multitouch.c b/hw/arm/ipod_touch_multitouch.c
+index 244114d..d20f07d 100644
+--- a/hw/arm/ipod_touch_multitouch.c
++++ b/hw/arm/ipod_touch_multitouch.c
+@@ -702,7 +702,7 @@ static MTFrame *mt_build_frame(IPodTouchMultitouchState *s,
+         fd->x = s->profile->frame_x0 + (int)(f->x * s->profile->frame_width);
+         fd->y = s->profile->frame_y0 + (int)(f->y * s->profile->frame_height);
+         /* A contact reports a real ellipse; a lifted one reports nothing. */
+-        fd->radius1 = contact ? 100 : 0;
++        fd->radius1 = contact ? 200 : 0;     /* Linux ignores 100 and below */
+         fd->radius2 = contact ? 660 : 0;
+         fd->radius3 = contact ? 580 : 0;
+         fd->angle = 19317;
+diff --git a/hw/arm/ipod_touch_sdio.c b/hw/arm/ipod_touch_sdio.c
+index 5c4deb0..cc75312 100644
+--- a/hw/arm/ipod_touch_sdio.c
++++ b/hw/arm/ipod_touch_sdio.c
+@@ -207,12 +207,18 @@ static void backplane_read(IPodTouchSDIOState *s, uint32_t sb_addr,
+     }
+ }
+ 
++/* Only the sources enabled in IRQMASK reach the interrupt controller; Linux polls the others. */
++static void sdio_update_irq(IPodTouchSDIOState *s)
++{
++    qemu_set_irq(s->irq, (s->irq_reg & s->irq_mask) != 0);
++}
++
+ static void trigger_irq(void *opaque)
+ {
+     IPodTouchSDIOState *s = (IPodTouchSDIOState *)opaque;
+     s->irq_reg |= s->irq_pending;
+     s->irq_pending = 0;
+-    qemu_irq_raise(s->irq);
++    sdio_update_irq(s);
+ }
+ 
+ /*
+@@ -227,7 +233,7 @@ static void trigger_irq(void *opaque)
+ static void raise_irq_soon(IPodTouchSDIOState *s, uint32_t bits)
+ {
+     s->irq_reg |= bits;
+-    qemu_irq_raise(s->irq);
++    sdio_update_irq(s);
+ }
+ 
+ /* --- the SDIO device core's mailbox ------------------------------------- */
+@@ -773,6 +779,21 @@ static void sdio_exec_cmd(IPodTouchSDIOState *s)
+     }
+ }
+ 
++/* DSTA for the last command: bit 15 is a response timeout, bits 21:19 the data status (2: write accepted). */
++static uint32_t sdio_command_status(IPodTouchSDIOState *s)
++{
++    switch (s->cmd & 0x3f) {
++    case 1: case 8: case 55:            /* memory-card commands: an SDIO-only card stays silent */
++        return 1 << 15;
++    case 5:
++        return s->card_present ? 0 : 1 << 15;
++    case 53:
++        return s->arg >> 31 ? 2 << 19 : 0;
++    default:
++        return 0;
++    }
++}
++
+ static void ipod_touch_sdio_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
+ {
+     trace_sdio("%s: writing 0x%08x to 0x%08x\n", __func__, (uint32_t)value, (uint32_t)addr);
+@@ -804,12 +825,14 @@ static void ipod_touch_sdio_write(void *opaque, hwaddr addr, uint64_t value, uns
+             /* The driver writes back the status word it just read, so this is
+              * write-one-to-clear. Only drop the line once nothing is left. */
+             s->irq_reg &= ~(uint32_t)value;
+-            if (!s->irq_reg) {
+-                qemu_irq_lower(s->irq);
++            if (s->card_irq_level) {
++                s->irq_reg |= 0x2;      /* the card still holds DAT1 low */
+             }
++            sdio_update_irq(s);
+             break;
+         case SDIO_IRQMASK:
+             s->irq_mask = value;
++            sdio_update_irq(s);
+             break;
+         case SDIO_BADDR:
+             s->baddr = value;
+@@ -846,7 +869,8 @@ static uint64_t ipod_touch_sdio_read(void *opaque, hwaddr addr, unsigned size)
+         case SDIO_STAC:
+             return s->stac;
+         case SDIO_DSTA:
+-            return (1 << 0) | (1 << 4) ; // 0x1 indicates that the SDIO is ready for a CMD, (1 << 4) that the command is complete
++            /* ready for a command, sent, complete; then its outcome */
++            return (1 << 0) | (1 << 2) | (1 << 4) | sdio_command_status(s);
+         case SDIO_RESP0:
+             return s->resp0;
+         case SDIO_RESP1:
+diff --git a/hw/arm/ipod_touch_spi.c b/hw/arm/ipod_touch_spi.c
+index 9ba66f3..f419d02 100644
+--- a/hw/arm/ipod_touch_spi.c
++++ b/hw/arm/ipod_touch_spi.c
+@@ -207,7 +207,13 @@ static uint64_t ipod_touch_spi_read(void *opaque, hwaddr addr, unsigned size)
+             buf = fifo8_pop_bufptr(&s->rx_fifo, word_size, &num);
+             memcpy(&r, buf, num);
+ 
+-            if (fifo8_is_empty(&s->rx_fifo)) {
++            /*
++             * On the S5L8900 bytes queued by the ISR go out when it
++             * acknowledges STATUS. Sent from here, their events would be
++             * latched before that write and cleared by it (Linux hangs).
++             */
++            if (fifo8_is_empty(&s->rx_fifo) &&
++                !(s->s5l8900 && !fifo8_is_empty(&s->tx_fifo))) {
+                 run = true;
+             }
+             break;
+diff --git a/hw/arm/ipod_touch_timer.c b/hw/arm/ipod_touch_timer.c
+index 9fc4c5f..5874680 100644
+--- a/hw/arm/ipod_touch_timer.c
++++ b/hw/arm/ipod_touch_timer.c
+@@ -48,6 +48,7 @@ static void s5l8900_st_tick(void *opaque)
+             TRACE_PRINTF(trace_ipod_touch_timer_log, "[TIMER] fire at %" PRId64 " ns (planned %" PRIu64 ")\n",
+                     qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), s->next_planned_tick + s->base_time);
+         }
++        s->irqstat |= 1 << 16;   /* timer 4 expired: Linux dispatches on it, xnu does not look */
+         qemu_irq_raise(s->irq);
+ 
+         /*
+@@ -141,6 +142,7 @@ static void s5l8900_timer1_write(void *opaque, hwaddr addr, uint64_t value, unsi
+     /* The interrupt-latch register moved between SoCs ("irqlatch" property:
+      * 0xF8 on the S5L8900, 0x118 on the S5L8720). */
+     if (addr == s->irqlatch) {
++        s->irqstat &= ~value;
+         qemu_irq_lower(s->irq);
+         return;
+     }
+@@ -150,6 +152,10 @@ static void s5l8900_timer1_write(void *opaque, hwaddr addr, uint64_t value, unsi
+         case TIMER_IRQSTAT:
+             s->irqstat = value;
+             return;
++        case 0x88:
++            /* openiBoot and Linux select 0x18010 and count at 12 MHz */
++            s->full_rate = value == 0x18010;
++            break;
+         case TIMER_4 + TIMER_CONFIG:
+             if (s->first_config_hook) {
+                 s->first_config_hook(s->first_config_opaque);
+@@ -247,7 +253,7 @@ static uint64_t s5l8900_timer1_read(void *opaque, hwaddr addr, unsigned size)
+ 
+             /* SYSCLK / 2 = 6 MHz. NOT the rate freq_out counts the timer-4
+              * deadline down at; see the note above s5l8900_st_update(). */
+-            elapsed_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 2;
++            elapsed_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / (s->full_rate ? 1 : 2);
+             ticks = clock_ns_to_ticks(s->sysclk, elapsed_ns);
+             //printf("TICKS: %lld\n", ticks);
+             s->ticks_high = (ticks >> 32);
+@@ -319,6 +325,7 @@ static void ipod_touch_timer_reset(DeviceState *dev)
+     s->bcount2 = 0;
+     s->prescaler = 0;
+     s->irqstat = 0;
++    s->full_rate = false;
+     s->bcreload = 0;
+     s->tick_interval = 0;
+     s->last_tick = 0;
+diff --git a/hw/arm/ipod_touch_usb_otg.c b/hw/arm/ipod_touch_usb_otg.c
+index 8d89cba..7ba431e 100644
+--- a/hw/arm/ipod_touch_usb_otg.c
++++ b/hw/arm/ipod_touch_usb_otg.c
+@@ -927,6 +927,9 @@ static void synopsys_usb_write(void *opaque, hwaddr _addr, uint64_t _val, unsign
+ 		return;
+ 
+ 	case DCTL:
++	{
++		bool set_in = _val & DCTL_SGNPINNAK, set_out = _val & DCTL_SGOUTNAK;
++
+ 		if((_val & DCTL_SGNPINNAK) != (state->dctl & DCTL_SGNPINNAK)
+ 				&& (_val & DCTL_SGNPINNAK))
+ 		{
+@@ -949,11 +952,23 @@ static void synopsys_usb_write(void *opaque, hwaddr _addr, uint64_t _val, unsign
+ 			state->gintsts &=~ GINTMSK_GINNAKEFF;
+ 		if(_val & DCTL_CGOUTNAK)
+ 			state->gintsts &=~ GINTMSK_GOUTNAKEFF;
+-		_val &=~ (DCTL_CGNPINNAK | DCTL_CGOUTNAK);
+ 
+-		state->dctl = _val;
++		/* The status bits are read-only; openiBoot polls them. */
++		uint32_t nak = state->dctl & (DCTL_GPINNAKSTS | DCTL_GOUTNAKSTS);
++		if(set_in)
++			nak |= DCTL_GPINNAKSTS;
++		if(set_out)
++			nak |= DCTL_GOUTNAKSTS;
++		if(_val & DCTL_CGNPINNAK)
++			nak &=~ DCTL_GPINNAKSTS;
++		if(_val & DCTL_CGOUTNAK)
++			nak &=~ DCTL_GOUTNAKSTS;
++		_val &=~ (DCTL_CGNPINNAK | DCTL_CGOUTNAK | DCTL_GPINNAKSTS | DCTL_GOUTNAKSTS);
++
++		state->dctl = _val | nak;
+ 		synopsys_usb_update_irq(state);
+ 		return;
++	}
+ 
+ 	case DCFG:
+ 		//printf("USB: dcfg = 0x%08x.\n", _val);
+diff --git a/hw/arm/mrvl8686.c b/hw/arm/mrvl8686.c
+index 2633978..e92783d 100644
+--- a/hw/arm/mrvl8686.c
++++ b/hw/arm/mrvl8686.c
+@@ -25,6 +25,10 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#include <openssl/evp.h>
++#include <openssl/hmac.h>
++#include <openssl/rand.h>
++#include <openssl/sha.h>
+ #include "qapi/error.h"
+ #include "qemu/log.h"
+ #include "qemu/bswap.h"
+@@ -101,6 +105,11 @@ static void mrvl_event(Mrvl8686Card *c, uint32_t id)
+     }
+ }
+ 
++/* WPA2: CCMP group and pairwise ciphers, PSK. */
++static const uint8_t mrvl_rsn_ie[] = {
++    0x30, 0x14, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 2, 0, 0
++};
++
+ /* The access point's beacon IEs: SSID, 802.11b/g rates, DS parameter set. */
+ static uint32_t mrvl_ap_ies(uint8_t *p)
+ {
+@@ -119,9 +128,193 @@ static uint32_t mrvl_ap_ies(uint8_t *p)
+     *q++ = 3;
+     *q++ = 1;
+     *q++ = MRVL_AP_CHANNEL;
++    if (mrvl_ap_psk()) {
++        memcpy(q, mrvl_rsn_ie, sizeof(mrvl_rsn_ie));
++        q += sizeof(mrvl_rsn_ie);
++    }
+     return q - p;
+ }
+ 
++/*
++ * The access point's side of the WPA2 4-way handshake (802.11i 8.5.3), so that
++ * the host's supplicant and its key commands are tested against real EAPOL.
++ */
++#define EAPOL_LEN   (4 + 95)
++
++static bool mrvl_card_rx(Mrvl8686Card *c, const uint8_t *eth, uint32_t len);
++
++static void mrvl_wpa_mic(Mrvl8686Card *c, const uint8_t *eapol, uint32_t len, uint8_t mic[20])
++{
++    HMAC(EVP_sha1(), c->wpa.ptk, 16, eapol, len, mic, NULL);
++}
++
++static void mrvl_wpa_ptk(Mrvl8686Card *c)
++{
++    size_t ssid_len;
++    const char *ssid = mrvl_ap_ssid(&ssid_len), *psk = mrvl_ap_psk();
++    static const char label[] = "Pairwise key expansion";
++    uint8_t pmk[32], data[sizeof(label) + 76 + 1], out[60], *d = data + sizeof(label);
++    int aa = memcmp(c->bssid, c->mac, 6), nn = memcmp(c->wpa.anonce, c->wpa.snonce, 32);
++
++    PKCS5_PBKDF2_HMAC_SHA1(psk, strlen(psk), (const uint8_t *)ssid, ssid_len, 4096, 32, pmk);
++    memcpy(data, label, sizeof(label));          /* with its NUL */
++    memcpy(d, aa < 0 ? c->bssid : c->mac, 6);
++    memcpy(d + 6, aa < 0 ? c->mac : c->bssid, 6);
++    memcpy(d + 12, nn < 0 ? c->wpa.anonce : c->wpa.snonce, 32);
++    memcpy(d + 44, nn < 0 ? c->wpa.snonce : c->wpa.anonce, 32);
++    for (int i = 0; i < 3; i++) {
++        data[sizeof(data) - 1] = i;
++        HMAC(EVP_sha1(), pmk, 32, data, sizeof(data), out + 20 * i, NULL);
++    }
++    memcpy(c->wpa.ptk, out, 48);
++}
++
++/* Send message 1 or 3. */
++static void mrvl_wpa_send(Mrvl8686Card *c, int msg)
++{
++    uint8_t f[256] = { 0 }, *e = f + 14, *k = e + 4;
++    uint32_t dlen = 0;
++
++    memcpy(f, c->mac, 6);
++    memcpy(f + 6, c->bssid, 6);
++    stw_be_p(f + 12, 0x888e);
++    e[0] = 2;
++    e[1] = 3;
++    k[0] = 2;                                    /* RSN */
++    stw_be_p(k + 1, msg == 1 ? 0x008a : 0x13ca);
++    stw_be_p(k + 3, 16);
++    k[12] = ++c->wpa.replay;
++    memcpy(k + 13, c->wpa.anonce, 32);
++    if (msg == 3) {
++        /* the beacon's RSN IE and the group key, wrapped with the KEK */
++        uint8_t plain[48] = { 0 };
++        int n = 0, m = 0;
++        EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
++        memcpy(plain, mrvl_rsn_ie, sizeof(mrvl_rsn_ie));
++        n = sizeof(mrvl_rsn_ie);
++        memcpy(plain + n, "\xdd\x16\x00\x0f\xac\x01\x01\x00", 8);
++        memcpy(plain + n + 8, c->wpa.gtk, 16);
++        n += 24;
++        plain[n] = 0xdd;                         /* padding */
++        n = ROUND_UP(n, 8);
++        EVP_CIPHER_CTX_set_flags(ctx, EVP_CIPHER_CTX_FLAG_WRAP_ALLOW);
++        EVP_EncryptInit_ex(ctx, EVP_aes_128_wrap(), NULL, c->wpa.ptk + 16, NULL);
++        EVP_EncryptUpdate(ctx, k + 95, &m, plain, n);
++        EVP_CIPHER_CTX_free(ctx);
++        dlen = m;
++        stw_be_p(k + 93, dlen);
++    }
++    stw_be_p(e + 2, 95 + dlen);
++    if (msg == 3) {
++        uint8_t mic[20];
++        mrvl_wpa_mic(c, e, EAPOL_LEN + dlen, mic);
++        memcpy(k + 77, mic, 16);
++    }
++    c->wpa.state = msg + 1;
++    c->wpa.tries++;
++    mrvl_trace("[MRVL] WPA2: message %d sent\n", msg);
++    mrvl_card_rx(c, f, 14 + EAPOL_LEN + dlen);
++}
++
++static void mrvl_wpa_check(Mrvl8686Card *c)
++{
++    if (!c->wpa.authorized && c->wpa.state == 5 && c->wpa.have_tk && c->wpa.have_gtk) {
++        c->wpa.authorized = true;
++        mrvl_trace("[MRVL] WPA2: both keys installed, data flows\n");
++    }
++}
++
++/* An EAPOL frame from the host: message 2 or 4. */
++static void mrvl_wpa_recv(Mrvl8686Card *c, const uint8_t *e, uint32_t len)
++{
++    uint8_t copy[512], mic[20];
++    if (len < EAPOL_LEN || len > sizeof(copy) || e[1] != 3) {
++        return;
++    }
++    len = MIN(len, 4 + (uint32_t)lduw_be_p(e + 2));
++    const uint8_t *k = e + 4;
++    uint32_t dlen = len >= EAPOL_LEN ? lduw_be_p(k + 93) : 0;
++    if (len < EAPOL_LEN || dlen > len - EAPOL_LEN || k[12] != c->wpa.replay) {
++        return;
++    }
++    if (c->wpa.state == 2) {
++        memcpy(c->wpa.snonce, k + 13, 32);
++        mrvl_wpa_ptk(c);
++    }
++    memcpy(copy, e, len);
++    memset(copy + 4 + 77, 0, 16);
++    mrvl_wpa_mic(c, copy, len, mic);
++    if (memcmp(mic, k + 77, 16)) {
++        mrvl_trace("[MRVL] WPA2: message %u has a wrong MIC: wrong password\n", c->wpa.state);
++        return;
++    }
++    if (c->wpa.state == 2) {
++        if (dlen != c->wpa.ie_len || memcmp(k + 95, c->wpa.ie, dlen)) {
++            mrvl_trace("[MRVL] WPA2: message 2's RSN IE is not the association's\n");
++            return;
++        }
++        mrvl_trace("[MRVL] WPA2: message 2 good\n");
++        c->wpa.tries = 0;
++        mrvl_wpa_send(c, 3);
++    } else if (c->wpa.state == 4) {
++        mrvl_trace("[MRVL] WPA2: message 4 good\n");
++        c->wpa.state = 5;
++        mrvl_wpa_check(c);
++    }
++}
++
++/* KEY_MATERIAL: an action, then TLVs of {type, info, length, key}. */
++static void mrvl_wpa_keys(Mrvl8686Card *c, const uint8_t *body, uint32_t n)
++{
++    if (n < 2 || lduw_le_p(body) != 1) {
++        return;
++    }
++    for (uint32_t off = 2; off + 10 + 16 <= n; off += 4 + lduw_le_p(body + off + 2)) {
++        uint16_t kind = lduw_le_p(body + off + 4), info = lduw_le_p(body + off + 6);
++        uint16_t len = lduw_le_p(body + off + 8);
++        bool uni = info & 2;
++        bool ok = lduw_le_p(body + off) == MRVL_TLV_KEY && kind == 2 && len == 16 && (info & 4) &&
++                  !memcmp(body + off + 10, uni ? c->wpa.ptk + 32 : c->wpa.gtk, 16);
++        mrvl_trace("[MRVL] WPA2: %s key: type %u info 0x%x length %u, %s\n",
++                   uni ? "pairwise" : "group", kind, info, len, ok ? "right" : "WRONG");
++        if (uni) {
++            c->wpa.have_tk = ok;
++        } else {
++            c->wpa.have_gtk = ok;
++        }
++    }
++    mrvl_wpa_check(c);
++}
++
++/* The host's association request: keep its RSN IE for message 2. */
++static bool mrvl_wpa_associate(Mrvl8686Card *c, const uint8_t *tlv, uint32_t n)
++{
++    memset(&c->wpa, 0, sizeof(c->wpa));
++    if (!mrvl_ap_psk()) {
++        return true;
++    }
++    for (uint32_t off = 0; off + 4 <= n;) {
++        uint16_t type = lduw_le_p(tlv + off), len = lduw_le_p(tlv + off + 2);
++        if (off + 4 + len > n) {
++            break;
++        }
++        if (type == MRVL_TLV_RSN && len + 2 <= sizeof(c->wpa.ie)) {
++            c->wpa.ie[0] = MRVL_TLV_RSN;
++            c->wpa.ie[1] = len;
++            memcpy(c->wpa.ie + 2, tlv + off + 4, len);
++            c->wpa.ie_len = len + 2;
++        }
++        off += 4 + len;
++    }
++    if (!c->wpa.ie_len) {
++        mrvl_trace("[MRVL] WPA2: associated without an RSN IE, refused\n");
++        return false;
++    }
++    RAND_bytes(c->wpa.anonce, sizeof(c->wpa.anonce));
++    RAND_bytes(c->wpa.gtk, sizeof(c->wpa.gtk));
++    return true;
++}
++
+ /*
+  * Does a scan request cover the access point? The request is {BSS type,
+  * BSSID} then TLVs; a channel list without channel 6 cannot hear it, and a
+@@ -164,7 +357,7 @@ static uint32_t mrvl_scan_response(Mrvl8686Card *c, uint8_t *r, bool hit)
+         e[8] = 45;                               /* -45 dBm */
+         stl_le_p(e + 9, 0x00100000);           /* TSF */
+         stw_le_p(e + 17, 100);                 /* beacon interval (TU) */
+-        stw_le_p(e + 19, 0x0001);              /* ESS, open */
++        stw_le_p(e + 19, mrvl_ap_psk() ? 0x0011 : 0x0001); /* ESS, privacy */
+         n = 21 + mrvl_ap_ies(e + 21);
+         stw_le_p(e, n - 2);
+     }
+@@ -215,6 +408,7 @@ static void mrvl_handle_cmd(Mrvl8686Card *c, const uint8_t *cmd, uint32_t n)
+         stw_le_p(rb + 14, 0x10);               /* region: FCC */
+         stw_le_p(rb + 16, 1);                  /* antennas */
+         stl_le_p(rb + 18, 0x18094603);         /* release 9.70.3.p24 */
++        stl_le_p(rb + 34, 0x00000003);         /* capabilities: WPA, power save */
+         break;
+     case MRVL_CMD_802_11_SCAN: {
+         bool hit = mrvl_scan_hears_ap(c, body, blen);
+@@ -230,6 +424,10 @@ static void mrvl_handle_cmd(Mrvl8686Card *c, const uint8_t *cmd, uint32_t n)
+     case MRVL_CMD_802_11_ASSOCIATE:
+     case MRVL_CMD_802_11_ASSOCIATE_OLD: {
+         bool ours = blen >= 6 && !memcmp(body, c->bssid, 6);
++        /* BSSID, capability, listen interval, beacon interval, DTIM period */
++        if (ours && blen >= 13 && !mrvl_wpa_associate(c, body + 13, blen - 13)) {
++            ours = false;
++        }
+         memset(rb, 0, sizeof(r) - MRVL_CMD_HDR);
+         stw_le_p(rb + 0, 0x0001);              /* capability */
+         stw_le_p(rb + 2, ours ? 0 : 1);        /* IEEE status */
+@@ -245,6 +443,9 @@ static void mrvl_handle_cmd(Mrvl8686Card *c, const uint8_t *cmd, uint32_t n)
+     case MRVL_CMD_802_11_DEAUTHENTICATE:
+         c->associated = false;
+         break;
++    case MRVL_CMD_802_11_KEY_MATERIAL:
++        mrvl_wpa_keys(c, body, blen);
++        break;
+     case MRVL_CMD_802_11_RSSI:
+         rlen = MAX(rlen, MRVL_CMD_HDR + 8);
+         stw_le_p(rb + 0, 47);                  /* SNR */
+@@ -292,6 +493,15 @@ static void mrvl_handle_tx(Mrvl8686Card *c, const uint8_t *pd, uint32_t n)
+     if (loc > n || len > n - loc || len < 14 || !c->associated) {
+         return;
+     }
++    if (mrvl_ap_psk()) {
++        if (lduw_be_p(pd + loc + 12) == 0x888e) {
++            mrvl_wpa_recv(c, pd + loc + 14, len - 14);
++            return;
++        }
++        if (!c->wpa.authorized) {
++            return;
++        }
++    }
+     c->tx_frames++;
+     mrvl_card_send(c, pd + loc, len);
+ }
+@@ -304,6 +514,9 @@ static bool mrvl_card_rx(Mrvl8686Card *c, const uint8_t *eth, uint32_t len)
+         return false;
+     }
+     uint16_t type = eth[12] << 8 | eth[13];
++    if (mrvl_ap_psk() && !c->wpa.authorized && type != 0x888e) {
++        return false;
++    }
+     bool snap = type >= 0x600;
+     uint32_t plen = len + (snap ? 8 : 0);
+     uint8_t *p = mrvl_upq_push(c, MRVL_TYPE_DATA, MRVL_RXPD_LEN + plen);
+@@ -617,7 +830,32 @@ void mrvl8686_write(Mrvl8686State *s, uint32_t addr, const uint8_t *buf, uint32_
+         }
+         mrvl_card_write(&s->card, buf, len);
+         mrvl8686_update_irq(s);
++        if (!s->card.associated) {
++            timer_del(s->wpa_timer);
++        } else if (mrvl_ap_psk() && !s->card.wpa.state && s->card.wpa.ie_len &&
++                   !timer_pending(s->wpa_timer)) {
++            timer_mod(s->wpa_timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 10);
++        }
++    }
++}
++
++/* Send the first message, send it again each second, give up after four. */
++static void mrvl8686_wpa_next(void *opaque)
++{
++    Mrvl8686State *s = opaque;
++    Mrvl8686Card *c = &s->card;
++    if (!c->associated || c->wpa.state == 5) {
++        return;
+     }
++    if (c->wpa.tries == 4) {
++        mrvl_trace("[MRVL] WPA2: no valid answer, deauthenticated\n");
++        c->associated = false;
++        mrvl_event(c, MRVL_EVENT_DEAUTHENTICATED);
++    } else {
++        mrvl_wpa_send(c, c->wpa.state == 4 ? 3 : 1);
++        timer_mod(s->wpa_timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 1000);
++    }
++    mrvl8686_update_irq(s);
+ }
+ 
+ static void mrvl8686_scanned(void *opaque)
+@@ -630,6 +868,7 @@ static void mrvl8686_scanned(void *opaque)
+ void mrvl8686_card_reset(Mrvl8686State *s)
+ {
+     timer_del(s->scan_timer);
++    timer_del(s->wpa_timer);
+     mrvl_card_reset(&s->card);
+     mrvl8686_update_irq(s);
+ }
+@@ -678,12 +917,14 @@ static void mrvl8686_init(Object *obj)
+     memcpy(s->card.bssid, bssid, 6);
+     mrvl_card_reset(&s->card);
+     qdev_init_gpio_out(DEVICE(obj), &s->irq, 1);
++    s->wpa_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, mrvl8686_wpa_next, s);
+     s->scan_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, mrvl8686_scanned, s);
+ }
+ 
+ static void mrvl8686_finalize(Object *obj)
+ {
+     timer_free(MRVL8686(obj)->scan_timer);
++    timer_free(MRVL8686(obj)->wpa_timer);
+ }
+ 
+ static void mrvl8686_realize(DeviceState *dev, Error **errp)
+diff --git a/hw/arm/s5l8900_fmc.c b/hw/arm/s5l8900_fmc.c
+index 44ef440..58ee5dc 100644
+--- a/hw/arm/s5l8900_fmc.c
++++ b/hw/arm/s5l8900_fmc.c
+@@ -299,6 +299,35 @@ static uint32_t fmc_fifo_pop(S5L8900FMCState *s)
+     return read_val;
+ }
+ 
++/* The chip's own program and erase commands, given without the ADM. */
++static void fmc_raw_command(S5L8900FMCState *s, uint32_t cmd)
++{
++    int bank = fmc_active_bank(s);
++
++    switch (cmd) {
++    case 0x80:
++        s->raw_program = true;
++        s->raw_pos = 0;
++        memset(s->raw_page, 0xFF, sizeof(s->raw_page));
++        break;
++    case 0x10:
++        if (s->raw_program && bank >= 0) {
++            fmc_program_page(s, bank, (s->fmaddr1 << 16) | (s->fmaddr0 >> 16), s->raw_page,
++                             s->raw_page + FMC_BYTES_PER_PAGE);
++        }
++        s->raw_program = false;
++        break;
++    case 0xD0:
++        if (bank >= 0) {
++            s5l8900_fmc_erase_block(s, bank, s->fmaddr0 / FMC_PAGES_PER_BLOCK);
++        }
++        break;
++    case 0xFF:
++        s->raw_program = false;
++        break;
++    }
++}
++
+ static uint64_t s5l8900_fmc_read(void *opaque, hwaddr addr, unsigned size)
+ {
+     S5L8900FMCState *s = opaque;
+@@ -310,7 +339,7 @@ static uint64_t s5l8900_fmc_read(void *opaque, hwaddr addr, unsigned size)
+         return fmc_fifo_pop(s);
+     case FMC_FMCSTAT:
+         /* Everything ready, all eight banks present. */
+-        return 0x1FFE;
++        return 0x1FFF;
+     case FMC_RSCTRL:
+         return s->rsctrl;
+     default:
+@@ -340,6 +369,7 @@ static void s5l8900_fmc_write(void *opaque, hwaddr addr, uint64_t val, unsigned
+         break;
+     case FMC_CMD:
+         s->cmd = val;
++        fmc_raw_command(s, val);
+         if (trace_event_get_state_backends(TRACE_S5L8900_FMC_LOG) && val != FMC_CMD_READ && val != FMC_CMD_READSTATUS && val != 0) {
+             TRACE_PRINTF(trace_s5l8900_fmc_log, "[fmc] cmd 0x%02x ctrl0 0x%x ctrl1 0x%x addr0 0x%x addr1 0x%x anum %u\n", (unsigned)val,
+                     s->fmctrl0, s->fmctrl1, s->fmaddr0, s->fmaddr1, s->fmanum);
+@@ -350,6 +380,13 @@ static void s5l8900_fmc_write(void *opaque, hwaddr addr, uint64_t val, unsigned
+         s->fmdnum = val;
+         break;
+     case FMC_FMFIFO:
++        if (s->raw_program) {
++            if (s->raw_pos + 4 <= sizeof(s->raw_page)) {
++                stl_le_p(s->raw_page + s->raw_pos, val);
++                s->raw_pos += 4;
++            }
++            return;
++        }
+         /*
+          * A program streams through the FIFO as the ADMFMC driver's DMA list
+          * lays it out (_fmcPerformPartialIO): each page's 2048 data bytes,
+diff --git a/hw/intc/pl192.c b/hw/intc/pl192.c
+index 08d310b..eb1912b 100644
+--- a/hw/intc/pl192.c
++++ b/hw/intc/pl192.c
+@@ -121,22 +121,19 @@ static void pl192_update(PL192State *s)
+         } else {
+             s->address = s->daisy_vectaddr;
+         }
+-        if (s->current_highest != s->current) {
+-            if (s->current_highest < PL192_INT_SOURCES) {
+-                if (s->vect_priority[s->current_highest] >= s->priority) {
+-                    return ;
+-                }
+-            }
+-            if (s->current_highest == PL192_DAISY_IRQ) {
+-                if (s->daisy_priority >= s->priority) {
+-                    return ;
+-                }
+-            }
+-            if (s->current_highest <= PL192_DAISY_IRQ) {
+-                pl192_raise(s, 0);
+-            } else {
+-                pl192_lower(s, 0);
+-            }
++        /* Only an interrupt of higher priority than the one in service is
++         * signalled: the line drops on acknowledge and a guest that then
++         * enables interrupts (Linux) does not take the same one again. */
++        uint32_t prio = PL192_PRIO_LEVELS;
++        if (s->current_highest < PL192_INT_SOURCES) {
++            prio = s->vect_priority[s->current_highest];
++        } else if (s->current_highest == PL192_DAISY_IRQ) {
++            prio = s->daisy_priority;
++        }
++        if (prio < s->priority) {
++            pl192_raise(s, 0);
++        } else {
++            pl192_lower(s, 0);
+         }
+     } else {
+         s->current_highest = PL192_NO_IRQ;
+diff --git a/include/hw/arm/ipod_touch_timer.h b/include/hw/arm/ipod_touch_timer.h
+index b1712ea..b806906 100644
+--- a/include/hw/arm/ipod_touch_timer.h
++++ b/include/hw/arm/ipod_touch_timer.h
+@@ -63,6 +63,7 @@ typedef struct IPodTouchTimerState
+     uint32_t    bcount2;
+     uint32_t    prescaler;
+     uint32_t    irqstat;
++    bool        full_rate;   /* tick counter at SYSCLK, not SYSCLK/2 */
+     QEMUTimer *st_timer;
+     Clock *sysclk;
+     uint32_t bcreload;
+diff --git a/include/hw/arm/ipod_touch_usb_otg.h b/include/hw/arm/ipod_touch_usb_otg.h
+index 07a8b87..23884cc 100644
+--- a/include/hw/arm/ipod_touch_usb_otg.h
++++ b/include/hw/arm/ipod_touch_usb_otg.h
+@@ -127,6 +127,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(synopsys_usb_state, S5L8900USBOTG)
+ #define DAINT_IN_SHIFT              0
+ 
+ #define DCTL_SFTDISCONNECT			0x2
++#define DCTL_GPINNAKSTS				(1 << 2)
++#define DCTL_GOUTNAKSTS				(1 << 3)
+ #define DCTL_PROGRAMDONE			(1 << 11)
+ #define DCTL_CGOUTNAK				(1 << 10)
+ #define DCTL_SGOUTNAK				(1 << 9)
+diff --git a/include/hw/arm/mrvl8686.h b/include/hw/arm/mrvl8686.h
+index e0d53c8..8e565ce 100644
+--- a/include/hw/arm/mrvl8686.h
++++ b/include/hw/arm/mrvl8686.h
+@@ -78,6 +78,7 @@
+ #define MRVL_CMD_802_11_DEEP_SLEEP      0x003e
+ #define MRVL_CMD_802_11_MAC_ADDR        0x004d
+ #define MRVL_CMD_802_11_ASSOCIATE       0x0050
++#define MRVL_CMD_802_11_KEY_MATERIAL    0x005e
+ #define MRVL_CMD_802_11_BG_SCAN_QUERY   0x006c
+ 
+ #define MRVL_PS_SLEEP_CONFIRM   0x0034
+@@ -85,8 +86,11 @@
+ #define MRVL_TLV_SSID           0x0000
+ #define MRVL_TLV_CHANLIST       0x0101
+ #define MRVL_TLV_TSF            0x0113
++#define MRVL_TLV_KEY            0x0100
++#define MRVL_TLV_RSN            0x0030
+ #define MRVL_CHANLIST_ENTRY     7       /* radio, channel, scan type, min, max */
+ 
++#define MRVL_EVENT_DEAUTHENTICATED  0x08
+ #define MRVL_EVENT_DEEP_SLEEP_AWAKE 0x10
+ 
+ #define MRVL_TXPD_LEN           24
+@@ -108,6 +112,12 @@ static inline const char *mrvl_ap_ssid(size_t *out_len)
+     }
+     return ssid;
+ }
++/* The passphrase that makes the access point WPA2-PSK (CCMP), or NULL: open. */
++static inline const char *mrvl_ap_psk(void)
++{
++    const char *env = getenv("IT_WIFI_PSK");
++    return env && env[0] ? env : NULL;
++}
+ #define MRVL_AP_CHANNEL         6
+ 
+ #define MRVL_UPQ_SLOTS          16
+@@ -141,6 +151,20 @@ typedef struct Mrvl8686Card {
+     bool associated;
+     uint32_t tx_frames, rx_frames;
+ 
++    /* WPA2-PSK, when IT_WIFI_PSK has a passphrase (not migrated). */
++    struct {
++        unsigned state;         /* the handshake message awaited: 2, 4; 0: none */
++        unsigned tries;
++        bool authorized;
++        uint8_t replay;
++        uint8_t anonce[32], snonce[32];
++        uint8_t ptk[48];        /* KCK, KEK, TK */
++        uint8_t gtk[16];
++        bool have_tk, have_gtk; /* the host installed the same keys */
++        uint8_t ie[64];         /* the host's RSN IE, from its association */
++        uint8_t ie_len;
++    } wpa;
++
+     /* Packets for the host, oldest first. */
+     uint8_t upq[MRVL_UPQ_SLOTS][MRVL_UPQ_BYTES];
+     uint16_t upq_len[MRVL_UPQ_SLOTS];
+@@ -160,6 +184,7 @@ struct Mrvl8686State {
+     qemu_irq irq;       /* the card interrupt (DAT1), level */
+     NICState *nic;
+     NICConf conf;
++    QEMUTimer *wpa_timer;           /* the access point's next handshake message */
+     QEMUTimer *scan_timer;          /* a scan request the card is listening for, and the request */
+     uint32_t scan_len;
+     uint8_t scan[MRVL_UPQ_BYTES];
+diff --git a/include/hw/arm/s5l8900_fmc.h b/include/hw/arm/s5l8900_fmc.h
+index 1ccbc0c..a7c7263 100644
+--- a/include/hw/arm/s5l8900_fmc.h
++++ b/include/hw/arm/s5l8900_fmc.h
+@@ -78,6 +78,11 @@ typedef struct S5L8900FMCState {
+     uint32_t prog_pad;           /* pad bytes still to swallow after a page */
+     uint8_t prog_spares[FMC_MAX_LIST][FMC_META_BYTES];
+ 
++    /* A raw program (commands 80h/10h), as Linux and openiBoot issue it: data then spare through the FIFO. */
++    bool raw_program;
++    uint32_t raw_pos;
++    uint8_t raw_page[FMC_BYTES_PER_PAGE + FMC_BYTES_PER_SPARE];
++
+     char *nand_path;      /* "nand" property: base directory */
+     char *nand_overlay;   /* "nand-overlay" property: writable directory, or NULL */
+     uint32_t banks;       /* "banks": chip enables with a chip (ID reads), default all 8 */

@@ -1,0 +1,6 @@
+# iPod touch 1G has two buttons; the kernel turns tap/hold into four keys.
+#   Home: tap = 102, hold = 139     Hold/Sleep: tap = 158, hold = 116
+key 102   HOME              WAKE
+key 139   MENU              WAKE_DROPPED
+key 158   BACK              WAKE
+key 116   POWER             WAKE

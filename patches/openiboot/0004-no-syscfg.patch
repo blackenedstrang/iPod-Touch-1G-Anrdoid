@@ -1,0 +1,17 @@
+Ignore calibration data when the NOR has none
+
+Without a valid header the lookup walked random memory, and the touch
+calibration tag then overwrote the loaded kernel.
+
+diff --git a/syscfg.c b/syscfg.c
+index 11f3bcb..6110de0 100644
+--- a/syscfg.c
++++ b/syscfg.c
+@@ -98,6 +98,7 @@ int syscfg_setup()
+ 	mtd_read(dev, &header, SCFG_LOCATION, sizeof(header));
+ 	if(header.magic != SCFG_MAGIC)
+ 	{
++		header.entries = 0;
+ 		mtd_finish(dev);
+ 		bufferPrintf("syscfg: cannot find readable syscfg partition!\r\n");
+ 		return -1;

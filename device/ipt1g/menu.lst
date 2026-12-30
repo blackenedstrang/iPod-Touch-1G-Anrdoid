@@ -1,0 +1,6 @@
+title iOS
+auto
+title Android
+machine_id 1506
+kernel "(hd0,1)/idroid/zImage" "console=tty0 root=/dev/ram0 init=/init rw androidboot.hardware=ipt1g"
+initrd "(hd0,1)/idroid/android.img.gz"

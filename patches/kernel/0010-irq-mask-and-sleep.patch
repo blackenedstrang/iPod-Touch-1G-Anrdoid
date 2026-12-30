@@ -1,0 +1,237 @@
+iphone: make interrupt masking work, and sleep without cutting the power
+
+- The VIC ignores zeros written to VICINTENABLE, so masking never happened.
+- The GPIO demultiplexer consumed interrupts of disabled lines.
+- Suspend cut the CPU's power with no way to resume. Wait for an interrupt
+  from a button or the PMU instead.
+- Report the button that woke the iPod; it may be up again before it is read.
+
+diff --git a/arch/arm/mach-apple_iphone/gpio.c b/arch/arm/mach-apple_iphone/gpio.c
+index bf49e306..e4b42e4e 100644
+--- a/arch/arm/mach-apple_iphone/gpio.c
++++ b/arch/arm/mach-apple_iphone/gpio.c
+@@ -3,6 +3,7 @@
+ #include <linux/ioport.h>
+ #include <linux/sysdev.h>
+ #include <linux/interrupt.h>
++#include <linux/irq.h>
+ #include <linux/io.h>
+ #include <linux/gpio_keys.h>
+ #include <linux/input.h>
+@@ -12,6 +13,7 @@
+ #include <mach/iphone-clock.h>
+ #include <mach/gpio.h>
+ #include <asm/irq.h>
++#include <asm/proc-fns.h>
+ #include <asm/mach/irq.h>
+ 
+ #define GET_BITS(x, start, length) ((((u32)(x)) << (32 - ((start) + (length)))) >> (32 - (length)))
+@@ -295,7 +297,7 @@ static irqreturn_t gpio_handle_interrupt(int irq, void* pToken)
+ 
+ 	int stat;
+ 
+-	while((stat = readl(statReg)) != 0)
++	while((stat = readl(statReg) & readl(GPIOIC + GPIO_INTEN + (0x4 * token))) != 0)
+ 	{
+ 		int i;
+ 		for(i = 0; i < 32; ++i)
+@@ -304,6 +306,14 @@ static irqreturn_t gpio_handle_interrupt(int irq, void* pToken)
+ 			{
+ 				int num = (token << 5) + i;
+ 
++				/* Leave it pending until enable_irq() (or resume) unmasks it */
++				if(irq_desc[IPHONE_GPIO_IRQS + num].status & IRQ_DISABLED)
++				{
++					iphone_gpio_interrupt_disable(IPHONE_GPIO_IRQS + num);
++					stat >>= 1;
++					continue;
++				}
++
+ 				if(autoflip[num])
+ 					writel(readl(GPIOIC + GPIO_INTLEVEL + (0x4 * token)) ^ (1 << i), GPIOIC + GPIO_INTLEVEL + (0x4 * token));
+ 
+@@ -345,3 +355,61 @@ int irq_to_gpio(unsigned irq)
+ 
+ 	return -1;
+ }
++
++
++static u32 woke[GPIO_NUMINTGROUPS];
++
++/* Did this pin's interrupt end the last sleep? */
++int iphone_gpio_woke(int port)
++{
++	int interrupt = gpio_to_irq(port) - IPHONE_GPIO_IRQS;
++
++	return (woke[interrupt >> 5] >> (interrupt & 0x1f)) & 1;
++}
++
++/*
++ * Stop the CPU until a button is pressed or the power chip asks for attention
++ * (cable, battery, alarm). Called with interrupts off, late in suspend. The
++ * interrupt is left pending for the normal handlers to deal with on resume.
++ */
++void iphone_gpio_sleep(void)
++{
++	static const u32 vic[2] = { IO_ADDRESS(0x38E00000) + 0x10, IO_ADDRESS(0x38E01000) + 0x10 };
++	static const u32 gpio_lines[2] = { 0x8000000F, 0x3 };	/* IRQs 0-3, 0x1f; 0x20, 0x21 */
++	const int wake_irqs[] = {
++		gpio_to_irq(GPIO_BUTTONS_HOME) - IPHONE_GPIO_IRQS,
++		gpio_to_irq(GPIO_BUTTONS_HOLD) - IPHONE_GPIO_IRQS,
++		0x55,	/* PCF50633 */
++	};
++	u32 wake[GPIO_NUMINTGROUPS] = { 0 };
++	u32 inten[GPIO_NUMINTGROUPS];
++	u32 vicen[2];
++	u32 pending;
++	int i;
++
++	for(i = 0; i < ARRAY_SIZE(wake_irqs); i++)
++		wake[wake_irqs[i] >> 5] |= 1 << (wake_irqs[i] & 0x1f);
++
++	for(i = 0; i < 2; i++) {
++		vicen[i] = readl(vic[i]);
++		writel(~gpio_lines[i], vic[i] + 0x4);	/* VICINTENCLEAR */
++		writel(gpio_lines[i], vic[i]);
++	}
++	for(i = 0; i < GPIO_NUMINTGROUPS; i++) {
++		inten[i] = readl(GPIOIC + GPIO_INTEN + (0x4 * i));
++		writel(wake[i], GPIOIC + GPIO_INTEN + (0x4 * i));
++	}
++
++	do {
++		cpu_do_idle();	/* returns on a pending interrupt, masked or not */
++		for(i = 0, pending = 0; i < GPIO_NUMINTGROUPS; i++)
++			pending |= woke[i] = readl(GPIOIC + GPIO_INTSTAT + (0x4 * i)) & wake[i];
++	} while(!pending);
++
++	for(i = 0; i < GPIO_NUMINTGROUPS; i++)
++		writel(inten[i], GPIOIC + GPIO_INTEN + (0x4 * i));
++	for(i = 0; i < 2; i++) {
++		writel(0xFFFFFFFF, vic[i] + 0x4);
++		writel(vicen[i], vic[i]);
++	}
++}
+diff --git a/arch/arm/mach-apple_iphone/include/mach/gpio.h b/arch/arm/mach-apple_iphone/include/mach/gpio.h
+index a95b88aa..fa3e99a2 100644
+--- a/arch/arm/mach-apple_iphone/include/mach/gpio.h
++++ b/arch/arm/mach-apple_iphone/include/mach/gpio.h
+@@ -72,6 +72,8 @@ typedef struct GPIORegisters {
+ } GPIORegisters;
+ 
+ int iphone_gpio_pin_state(int port);
++void iphone_gpio_sleep(void);
++int iphone_gpio_woke(int port);
+ void iphone_gpio_custom_io(int port, int bits);
+ void iphone_gpio_pin_reset(int port);
+ void iphone_gpio_pin_output(int port, int bit);
+diff --git a/arch/arm/mach-apple_iphone/irq.c b/arch/arm/mach-apple_iphone/irq.c
+index e76f5cd0..a9159c60 100644
+--- a/arch/arm/mach-apple_iphone/irq.c
++++ b/arch/arm/mach-apple_iphone/irq.c
+@@ -76,12 +76,13 @@ static inline void iphone_irq_eoi(unsigned int irqno)
+ 	}
+ }
+ 
++/* Zeros written to VICINTENABLE have no effect: the PL192 clears by VICINTENCLEAR. */
+ static inline void iphone_irq_mask(unsigned int irqno)
+ {
+ 	if(irqno < VIC_InterruptSeparator) {
+-		__raw_writel(__raw_readl(VIC0 + VICINTENABLE) & ~(1 << irqno), VIC0 + VICINTENABLE);
++		__raw_writel(1 << irqno, VIC0 + VICINTENCLEAR);
+ 	} else {
+-		__raw_writel(__raw_readl(VIC1 + VICINTENABLE) & ~(1 << (irqno - VIC_InterruptSeparator)), VIC1 + VICINTENABLE);
++		__raw_writel(1 << (irqno - VIC_InterruptSeparator), VIC1 + VICINTENCLEAR);
+ 	}
+ }
+ 
+diff --git a/arch/arm/mach-apple_iphone/suspend.c b/arch/arm/mach-apple_iphone/suspend.c
+index f3e6408b..a0bc47f5 100644
+--- a/arch/arm/mach-apple_iphone/suspend.c
++++ b/arch/arm/mach-apple_iphone/suspend.c
+@@ -1,4 +1,5 @@
+ #include <mach/pmu.h>
++#include <mach/gpio.h>
+ #include <linux/suspend.h>
+ #include <linux/earlysuspend.h>
+ 
+@@ -27,13 +28,14 @@ static int iphone_suspend_prepare(void)
+ 
+ static int iphone_suspend_enter(suspend_state_t _state)
+ {
++	/*
++	 * pcf50633_suspend() cuts the CPU's power, and nothing here can resume
++	 * from that: the iPod would restart. Drivers are quiet by now, so just
++	 * stop the CPU until a button or the power chip interrupts.
++	 */
+ 	if(_state == PM_SUSPEND_MEM)
+-	{
+-#	if POWER_PCF50633
+-		pcf50633_suspend();
+-#	endif
+-	}
+-	
++		iphone_gpio_sleep();
++
+ 	return 0;
+ }
+ 
+diff --git a/drivers/input/keyboard/iphone_gpio_keys.c b/drivers/input/keyboard/iphone_gpio_keys.c
+index 814ef613..dfe68039 100644
+--- a/drivers/input/keyboard/iphone_gpio_keys.c
++++ b/drivers/input/keyboard/iphone_gpio_keys.c
+@@ -22,6 +22,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/input.h>
+ #include <linux/gpio_keys.h>
++#include <linux/wakelock.h>
+ #include <linux/workqueue.h>
+ 
+ #include <asm/gpio.h>
+@@ -62,6 +63,8 @@ struct gpio_keys_drvdata {
+ };
+ 
+ #ifdef CONFIG_IPODTOUCH_1G
++static struct wake_lock gpio_keys_wake_lock;
++
+ /*
+  * Both work items run on the single shared workqueue thread of this UP
+  * kernel, so the gesture state needs no further locking.
+@@ -145,6 +148,10 @@ static irqreturn_t gpio_keys_isr(int irq, void *dev_id)
+ 
+ 	BUG_ON(irq != gpio_to_irq(button->gpio));
+ 
++#ifdef CONFIG_IPODTOUCH_1G
++	/* A tap is reported on release: don't fall back asleep before that */
++	wake_lock_timeout(&gpio_keys_wake_lock, 2 * HZ);
++#endif
+ 	if (button->debounce_interval)
+ 		mod_timer(&bdata->timer,
+ 			jiffies + msecs_to_jiffies(button->debounce_interval));
+@@ -172,6 +179,9 @@ static int __devinit gpio_keys_probe(struct platform_device *pdev)
+ 	}
+ 
+ 	platform_set_drvdata(pdev, ddata);
++#ifdef CONFIG_IPODTOUCH_1G
++	wake_lock_init(&gpio_keys_wake_lock, WAKE_LOCK_SUSPEND, "gpio-keys");
++#endif
+ 
+ 	input->name = pdev->name;
+ 	input->phys = "gpio-keys/input0";
+@@ -334,6 +344,16 @@ static int gpio_keys_resume(struct device *dev)
+ 	struct platform_device *pdev = to_platform_device(dev);
+ 	struct gpio_keys_platform_data *pdata = pdev->dev.platform_data;
+ 	int i;
++#ifdef CONFIG_IPODTOUCH_1G
++	struct gpio_keys_drvdata *ddata = platform_get_drvdata(pdev);
++
++	/* The button that woke us may be up again before we can read it */
++	for (i = 0; i < pdata->nbuttons; i++)
++		if (iphone_gpio_woke(pdata->buttons[i].gpio)) {
++			wake_lock_timeout(&gpio_keys_wake_lock, 2 * HZ);
++			gpio_keys_click(ddata->input, pdata->buttons[i].code);
++		}
++#endif
+ 
+ 	if (device_may_wakeup(&pdev->dev)) {
+ 		for (i = 0; i < pdata->nbuttons; i++) {

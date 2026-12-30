@@ -1,0 +1,15 @@
+diff --git a/actions.c b/actions.c
+index 11057bf..7cf328d 100644
+--- a/actions.c
++++ b/actions.c
+@@ -48,6 +48,10 @@
+ #ifndef INITRD_LOAD
+ #ifdef CONFIG_S5L8720
+ #define INITRD_LOAD (RAMStart + 0x07000000)
++#elif defined(CONFIG_S5L8900)
++/* 128MB of RAM at 0, aliased at 0x08000000: anything from there up would
++ * land on the kernel tags and openiBoot itself, and outside ATAG_MEM. */
++#define INITRD_LOAD (RAMStart + 0x06000000)
+ #else
+ #define INITRD_LOAD (RAMStart + 0x08000000)
+ #endif
